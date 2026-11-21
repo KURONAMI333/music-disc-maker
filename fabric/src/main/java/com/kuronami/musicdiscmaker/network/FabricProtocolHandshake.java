@@ -45,4 +45,15 @@ public final class FabricProtocolHandshake {
         */
         //?}
     }
+
+    //? if <1.21 {
+    /*// 1.20.1 用。相手が版の channel を宣言したと分かっている時 (S2CPlayChannelEvents.REGISTER) に、
+    // そのイベントの sender で送る。canSend(player, ..) は addon の構築中に呼ばれると NPE になるので使わない。
+    public static void sendDeclared(net.fabricmc.fabric.api.networking.v1.PacketSender sender) {
+        final net.minecraft.network.FriendlyByteBuf buf =
+                new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        buf.writeUtf(ModNetwork.PROTOCOL_VERSION);
+        sender.sendPacket(LegacyPayloadIds.of(VersionPayload.PATH), buf);
+    }
+    *///?}
 }

@@ -378,10 +378,13 @@ public class MusicDiscMakerFabric implements ModInitializer {
         //?} else {
         /*// 1.20.1 の Fabric API は JOIN を相手の channel 宣言より先に撃つので、JOIN では canSend が偽で
         // 版が一度も届かなかった。相手が版の channel を宣言した時に送る。
+        // 送信はイベントの sender で行い canSend を呼ばない。login 中に届いた宣言は ServerPlayNetworkAddon の
+        // コンストラクタ内で REGISTER を撃つので、その時点では addon が handler に未登録で canSend が NPE になり、
+        // 参加が "Couldn't place player in world" で落ちた (3.1.3/3.1.4、MOD の多い環境)。宣言の有無は channels で確認済み。
         net.fabricmc.fabric.api.networking.v1.S2CPlayChannelEvents.REGISTER.register((handler, sender, server, channels) -> {
             if (channels.contains(com.kuronami.musicdiscmaker.network.LegacyPayloadIds.of(
                     com.kuronami.musicdiscmaker.network.VersionPayload.PATH))) {
-                com.kuronami.musicdiscmaker.network.FabricProtocolHandshake.sendTo(handler.getPlayer());
+                com.kuronami.musicdiscmaker.network.FabricProtocolHandshake.sendDeclared(sender);
             }
         });
         */
