@@ -4,9 +4,11 @@ import java.util.Map;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import com.kuronami.musicdiscmaker.Config;
 import com.kuronami.musicdiscmaker.audio.LoaderHolder;
@@ -94,7 +96,7 @@ public final class BoomboxClientPlayback {
     private static final Map<Long, Long> LATEST_RECEIVED_MS = new ConcurrentHashMap<>();
 
     private static final PlaybackSessions<Long> SESSIONS =
-            new PlaybackSessions<>(System::currentTimeMillis);
+            new PlaybackSessions<>(System::currentTimeMillis, BoomboxClientPlayback::monotonicMs);
 
     /**
      * 曲の終わりの停止を受けて、前の音が鳴り終わるのを待っている機体 ({@link NaturalEndHandoff})。
@@ -124,6 +126,20 @@ public final class BoomboxClientPlayback {
      * 一時的な失敗は金ジュークと同じ間隔・予算で開き直す (1 Hz の keep-alive は待ち時間の間ここで止まる)。
      */
     private static final LoadFailureBackoff<Long> BACKOFF =
+            new LoadFailureBackoff<>(BoomboxClientPlayback::playbackClockMs);
+
+    /**
+     * 「開けたのに実音が一度も来ない」失敗の予算 ({@link PlaybackSessions#FIRST_AUDIO_DEADLINE_MS} の期限切れ)。
+     *
+     * <p>{@link #BACKOFF} と分けるのは、あちらが<b>開くたびに成功として {@code reset} される</b>から。
+     * 実音が来ない失敗ではストリームは開けているので、同じ予算へ数えると毎回消されて
+     * 1 Hz の keep-alive が 30 秒おきの開き直しを永久に続ける。
+     *
+     * <p>上限は金ジュークと同じ {@link TransientOpenRetry#SLOW_OPEN} (間隔 7.5 秒・予算 30 秒)。
+     * 期限そのものが 30 秒なので、1 回目の期限切れで予算の大半が埋まり、実際に通るのは 2 回目まで
+     * (最長 約 70 秒)。停止・曲の差し替え・実音の到達で戻る。
+     */
+    private static final LoadFailureBackoff<Long> NO_AUDIO_BACKOFF =
             new LoadFailureBackoff<>(BoomboxClientPlayback::playbackClockMs);
 
     /** 同時再生上限の報告の重複抑止 (1 Hz の keep-alive でチャットを埋めない)。 */
@@ -173,6 +189,7 @@ public final class BoomboxClientPlayback {
         final Long previousGeneration = previousRequest == null ? null : previousRequest.audioGeneration();
         if (previousGeneration != null && previousGeneration.longValue() != payload.audioGeneration()) {
             BACKOFF.reset(id);
+            NO_AUDIO_BACKOFF.reset(id);
             LIMIT_NOTICES.forget(id);
         }
         final Playing current = ACTIVE.get(id);
@@ -189,6 +206,9 @@ public final class BoomboxClientPlayback {
         }
         if (BACKOFF.isExhausted(id, track.sourceKey())) {
             return; // 打ち切り、または一時的な失敗の待ち時間の途中。keep-alive のたびに繋ぎ直すのをここで止める
+        }
+        if (NO_AUDIO_BACKOFF.isExhausted(id, track.sourceKey())) {
+            return; // 開けても実音が来なかった失敗を使い切った。30 秒おきの開き直しを永久に続けない
         }
         teardown(id); // 予算は畳まない (畳むと失敗 → 再送 → 予算リセットの輪が閉じない)
         // 上限はロードを起こす前に見る。後ろだけで見ると、枠が埋まっている間じゅう
@@ -292,13 +312,19 @@ public final class BoomboxClientPlayback {
         instance.setDirectional(false);
         instance.setFailureSink(
                 late -> Minecraft.getInstance().execute(() -> lateFailure(payload, token, track, late)));
-        if (automaticDuration > 0L) {
-            // 実音が鳴り始めた時の server の位置からの遅れを知らせる。server はいちばん遅い client が鳴り終わるまで
-            // 次の曲・頭出し・停止を待つ (金のジュークボックスと同じ)。
-            final long receivedOffsetMs = payload.startOffsetMs();
-            final long audioGeneration = liveRequest.audioGeneration();
-            final long audioStartOffsetMs = startOffsetMs;
-            instance.setFirstAudioSink(() -> Minecraft.getInstance().execute(() -> {
+        // 実音が鳴り始めた時の届け先。尺の有無によらず差す — 最初の実 PCM は
+        // FIRST_AUDIO_DEADLINE_MS の期限を止める唯一の合図で、ラジオ/ライブ (尺 0) にも要る。
+        final long receivedOffsetMs = payload.startOffsetMs();
+        final long audioGeneration = liveRequest.audioGeneration();
+        final long audioStartOffsetMs = startOffsetMs;
+        instance.setFirstAudioSink(() -> Minecraft.getInstance().execute(() -> {
+            if (!SESSIONS.noteFirstAudio(id, token)) {
+                return; // 停止済み / 世代違い / 2 回目
+            }
+            NO_AUDIO_BACKOFF.reset(id); // 実音が来た = 「開けたのに鳴らない」失敗ではない
+            if (automaticDuration > 0L) {
+                // 実音が鳴り始めた時の server の位置からの遅れを知らせる。server はいちばん遅い client が
+                // 鳴り終わるまで次の曲・頭出し・停止を待つ (金のジュークボックスと同じ)。
                 FIRST_AUDIO.put(id, new FirstAudio(audioGeneration, playbackClockMs(), audioStartOffsetMs));
                 final long lag = receivedOffsetMs + (TrackAudioResolver.playbackClockMs() - requestedAtMs)
                         - audioStartOffsetMs;
@@ -306,8 +332,8 @@ public final class BoomboxClientPlayback {
                     com.kuronami.musicdiscmaker.platform.Services.NETWORK.sendToServer(
                             new com.kuronami.musicdiscmaker.network.BoomboxAudioLagPayload(id, audioGeneration, lag));
                 }
-            }));
-        }
+            }
+        }));
         if (!SESSIONS.install(id, token, track.sourceKey(), startOffsetMs, instance)) {
             instance.requestStop();
             return;
@@ -316,10 +342,20 @@ public final class BoomboxClientPlayback {
         if (previous != null && previous.instance() != instance) {
             previous.instance().stopAndRelease();
         }
-        final Minecraft mc = Minecraft.getInstance();
-        mc.getSoundManager().play(instance);
+        // 期限は install の後・engine へ渡す前に張る (金ジュークと同じ)。受理は「音が出た」ではない。
+        armFirstAudioDeadline(id, token, track, instance);
+        final boolean accepted = SoundEngineAcceptance.start(instance,
+                SoundEngineAcceptance.KEEP_UNTIL_DEADLINE,
+                rejection -> onEngineRejected(id, token, track, payload, rejection));
+        com.kuronami.musicdiscmaker.network.BoomboxTrace.audio("client-sound-submitted", liveRequest,
+                accepted, instance.getVolume(), instance.isRelative(), instance.getEffectiveRange());
+        if (!accepted) {
+            // 拒否は「もう鳴らない」の証明ではない (数 ms 遅れて開栓する経路がある) ので音源は残す。
+            // 回収は期限。ここで失敗を消さない — 鳴っていない機体の古い失敗を消してしまう。
+            return;
+        }
+        SESSIONS.engineAccepted(id);
         BoomboxFailures.get().clear(payload);
-        com.kuronami.musicdiscmaker.network.BoomboxTrace.audio("client-sound-submitted", liveRequest);
         LIMIT_NOTICES.forget(id); // 鳴り始めた = 次に上限へ当たったらまた出してよい
         final String desc = (track.author() != null && !track.author().isBlank())
                 ? track.author() + " - " + track.title()
@@ -327,6 +363,81 @@ public final class BoomboxClientPlayback {
         if (desc != null && !desc.isBlank() && withinBoomboxRange(live)
                 && !track.sourceKey().equals(ANNOUNCED.put(id, track.sourceKey()))) {
             com.kuronami.musicdiscmaker.client.NowPlaying.show(Component.literal(desc));
+        }
+    }
+
+    /**
+     * engine が再生を受理しなかった (main thread)。
+     *
+     * <p>音量 0 だけはその場で返る ({@link PlaybackSessions#engineRejected})。それ以外は期限まで
+     * 保留されるので、ここでは何もしない。音源は {@link SoundEngineAcceptance#KEEP_UNTIL_DEADLINE}
+     * の約束どおり残し、回収は {@link #onFirstAudioDeadline} に任せる。
+     */
+    private static void onEngineRejected(long id, int token, CustomTrackData track,
+            BoomboxPlayPayload payload, PlaybackFailure failure) {
+        final PlaybackFailure show = SESSIONS.engineRejected(id, token, failure);
+        if (show == null) {
+            return;
+        }
+        PlaybackFailureReport.report(track, show);
+        BoomboxFailures.get().record(payload, show);
+    }
+
+    /**
+     * 最初の実 PCM が {@link PlaybackSessions#FIRST_AUDIO_DEADLINE_MS} 以内に来なければ回収する。
+     *
+     * <p>これが無いと、engine が黙って捨てた再生は {@link #ACTIVE} に残り続ける。同じ URL の
+     * 1 Hz keep-alive は {@link PlaybackRequestGate} で {@code REFRESH} に落ちるので、
+     * <b>server の曲名と進捗だけが進んで永久に無音のまま固定される</b>。
+     */
+    private static void armFirstAudioDeadline(long id, int token, CustomTrackData track,
+            DiscSoundInstance instance) {
+        CompletableFuture.delayedExecutor(PlaybackSessions.FIRST_AUDIO_DEADLINE_MS, TimeUnit.MILLISECONDS)
+                .execute(() -> Minecraft.getInstance()
+                        .execute(() -> onFirstAudioDeadline(id, token, track, instance)));
+    }
+
+    /** 期限の判定 (main thread)。金ジュークの {@code onFirstAudioDeadline} と同じ順序で決める。 */
+    private static void onFirstAudioDeadline(long id, int token, CustomTrackData track,
+            DiscSoundInstance instance) {
+        if (!SESSIONS.firstAudioOverdue(id, token)) {
+            return; // 鳴り始めた / 停止済み / 差し替え済み
+        }
+        com.kuronami.musicdiscmaker.MusicDiscMaker.LOGGER.warn(
+                "No audio reached the sound engine within {}ms [box={}] url={}",
+                PlaybackSessions.FIRST_AUDIO_DEADLINE_MS, id, track.sourceKey());
+        // 拒否された直後に遅れて開栓した音源は、ここでは engine が保持している (KEEP_UNTIL_DEADLINE)。
+        // 鳴っている以上、保留していた拒否は誤りなので報告しない。
+        final boolean engineActive = Minecraft.getInstance().getSoundManager().isActive(instance);
+        final PlaybackFailure rejected = SESSIONS.resolveHeldEngineRejection(id, token, engineActive);
+        if (engineActive) {
+            SESSIONS.engineAccepted(id); // 遅れて受理された。拒否の頻度抑止も解く
+            return;
+        }
+        final BoomboxPlayPayload payload = LATEST_REQUESTS.get(id);
+        if (rejected != null) {
+            // 期限まで開栓しなかった = 拒否は本当だった。理由は engine のものを使う。
+            // 頻度の抑止は resolveHeldEngineRejection (startNotices) 側で済んでいるので重ねない。
+            NO_AUDIO_BACKOFF.recordFailure(id, track.sourceKey(), rejected);
+            PlaybackFailureReport.report(track, rejected);
+            BoomboxFailures.get().record(payload, rejected);
+            teardown(id); // 音源と channel を手放し、ACTIVE から外す (次の keep-alive を START に戻す)
+            return;
+        }
+        if (SESSIONS.mutedAlreadyReported(id, token)) {
+            // 音量 0 は報告済み。期限で「ストリームが届かない」に化けさせない。
+            // 利用者が上げれば直るので、失敗予算も減らさない (減らすと直した後も 30 秒おきになる)。
+            teardown(id);
+            return;
+        }
+        final PlaybackFailure show = PlaybackFailure.streamUnavailable();
+        // 報告の可否は stop より先に決める (stop は世代を進めるので、後だと必ず null になる)。
+        final boolean report = SESSIONS.firstAudioDeadlineFailure(id, token, show) != null;
+        NO_AUDIO_BACKOFF.recordFailure(id, track.sourceKey(), show);
+        BoomboxFailures.get().record(payload, show);
+        teardown(id);
+        if (report) {
+            PlaybackFailureReport.report(track, show);
         }
     }
 
@@ -632,6 +743,7 @@ public final class BoomboxClientPlayback {
         LATEST_RECEIVED_MS.remove(boomboxId);
         // ANNOUNCED は残す: 止めて同じ曲を掛け直しても Now Playing を出し直さない (2026-10-09 本人裁定)。
         BACKOFF.reset(boomboxId);
+        NO_AUDIO_BACKOFF.reset(boomboxId); // 明示停止は試し直しの境界 (掛け直せばもう一度試せる)
         LIMIT_NOTICES.forget(boomboxId);
         teardown(boomboxId);
     }
@@ -704,6 +816,7 @@ public final class BoomboxClientPlayback {
         LATEST_REQUESTS.clear();
         LATEST_RECEIVED_MS.clear();
         BACKOFF.clear();
+        NO_AUDIO_BACKOFF.clear();
         LIMIT_NOTICES.forgetAll();
         BoomboxFailures.get().clearAll();
         ACTIVE.values().forEach(playing -> playing.instance().stopAndRelease());
@@ -728,6 +841,8 @@ public final class BoomboxClientPlayback {
                 received.put(id, LATEST_RECEIVED_MS.getOrDefault(id, playbackClockMs()));
             }
             teardown(id);
+            // 音の読み直しは失敗ではない。再開した最初の再生を予算で弾かない。
+            NO_AUDIO_BACKOFF.reset(id);
         }
         return () -> {
             final long now = playbackClockMs();
@@ -749,5 +864,16 @@ public final class BoomboxClientPlayback {
         return server instanceof com.kuronami.musicdiscmaker.component.PlaybackClockAccess clock
                 ? clock.mdm$playbackTimeMs()
                 : com.kuronami.musicdiscmaker.component.PauseAwarePlaybackClock.realTimeMs();
+    }
+
+    /**
+     * 経過だけを測る単調時計 (ms)。{@link PlaybackSessions} の期限判定
+     * ({@link PlaybackSessions#firstAudioOverdue}) だけが読む。
+     *
+     * <p>壁時計 ({@link #playbackClockMs()}) を渡してはいけない。OS の時刻が後方修正されると
+     * 「登録から 30 秒」が永久に満ちず、期限が一度も発火しない。
+     */
+    private static long monotonicMs() {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
     }
 }

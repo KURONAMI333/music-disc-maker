@@ -528,6 +528,16 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
     }
 
     /**
+     * いま効いている可聴範囲 (ブロック)。per-block の指定が無ければ全体設定。
+     * ログと切り分けのための読み口で、再生の判断には使わない。
+     *
+     * @return 実効範囲 (ブロック)
+     */
+    public int getEffectiveRange() {
+        return effectiveRange();
+    }
+
+    /**
      * 現在の実効範囲をチャンネルの線形減衰半径 (OpenAL max distance) へ即反映する。
      * {@code SoundEngine#play} と同じ式 ({@code max(getVolume(),1) * attenuationDistance}) で算出し、
      * loader mixin ({@link SoundEngineChannelAccess}) 経由で再生中チャンネルへ書き込む。

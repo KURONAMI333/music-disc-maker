@@ -22,6 +22,24 @@ public final class BoomboxTrace {
         }
     }
 
+    /**
+     * engine へ渡した結果まで載せる版。{@code accepted=false} は
+     * {@code SoundManager#play} が黙って捨てた (音が出ていない) ことを意味する。
+     *
+     * <p>{@code soundVolume} は減衰前の音量、{@code range} は実効可聴範囲 (ブロック)。
+     * 範囲外・フラット聴取のフェードで意図的に 0 になることがあるので、拒否の理由は
+     * この 2 つと {@code relative} を並べて切り分ける。
+     */
+    public static void audio(String stage, BoomboxPlayPayload payload, boolean accepted,
+            float soundVolume, boolean relative, int range) {
+        if (ENABLED) {
+            MusicDiscMaker.LOGGER.info(
+                    "[Boombox trace] {} box={} owner={} generation={} volume={} accepted={} soundVolume={} relative={} range={}",
+                    stage, payload.boomboxId(), payload.ownerEntityId(), payload.audioGeneration(),
+                    payload.volumePercent(), accepted, soundVolume, relative, range);
+        }
+    }
+
     public static void stop(String stage, long boomboxId) {
         if (ENABLED) {
             MusicDiscMaker.LOGGER.info("[Boombox trace] {} box={}", stage, boomboxId);
