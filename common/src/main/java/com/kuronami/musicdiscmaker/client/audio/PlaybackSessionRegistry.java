@@ -393,15 +393,24 @@ public final class PlaybackSessionRegistry {
 
     private static final class SessionAudioSource implements IAudioSource {
         private final Entry entry;
-        SessionAudioSource(Entry entry) { this.entry=entry; }
+        /**
+         * stereo の provider (Vista の TV など) は mono へ落として渡す。stereo のままだと OpenAL が
+         * 空間化せず、指向性・距離減衰・範囲外での打ち切りが効かない (理由は {@link StereoDownmix})。
+         */
+        @org.jetbrains.annotations.Nullable private final StereoDownmix downmix;
+        SessionAudioSource(Entry entry) {
+            this.entry=entry;
+            this.downmix = entry.channels == 2 ? new StereoDownmix(entry.bits, entry.bigEndian) : null;
+        }
         @Override public int sampleRate() { return entry.sampleRate; }
-        @Override public int channels() { return entry.channels; }
+        @Override public int channels() { return 1; }
         @Override public int bitsPerSample() { return entry.bits; }
         @Override public boolean bigEndian() { return entry.bigEndian; }
         @Override public int read(byte[] dst, int off, int len) {
             if (!entry.beginOperation()) return -1;
             try {
-                int n = entry.audio.read(dst, off, len);
+                int n = downmix == null ? entry.audio.read(dst, off, len)
+                        : downmix.read(entry.audio::read, dst, off, len);
                 if (entry.terminal.get()) return -1;
                 return n;
             } catch (RuntimeException | LinkageError failure) { entry.fail(failure, null); return -1; }
