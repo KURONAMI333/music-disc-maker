@@ -77,14 +77,15 @@ public final class BlockBreakDropsGameTests {
         final DiscDyeingTableBlockEntity table =
                 GameTestBlockEntities.get(helper, relativePos, DiscDyeingTableBlockEntity.class);
         try {
-            // 入力へ置くと染料台が結果の見本を出力slotへ組むので、同じディスクが2枚になる。
+            // 入力へ置くと染料台が結果の見本を出力slotへ組む。見本は入力のコピーなので、
+            // 壊した時に落ちるのは入力の1枚だけ (見本まで落とすとディスクが増える)。
             table.setItem(DiscDyeingTableBlockEntity.SLOT_INPUT, customDisc("dye-drop"));
 
             breakBlock(helper, relativePos, "染料台");
 
             helper.assertTrue(dropped(helper, relativePos,
-                            stack -> "dye-drop".equals(DiscPedestalBlockEntity.titleOf(stack))) == 2,
-                    "染料台を中身を出さずに壊した時に入力と結果のディスクがdropしない");
+                            stack -> "dye-drop".equals(DiscPedestalBlockEntity.titleOf(stack))) == 1,
+                    "染料台を中身を出さずに壊した時に入力のディスクが1枚だけdropしない（0枚=消失、2枚=見本の増殖）");
         } finally {
             clear(helper, relativePos);
         }

@@ -142,6 +142,22 @@ public class DiscDyeingTableBlockEntity extends BlockEntity implements WorldlyCo
         setChanged();
     }
 
+    /**
+     * 撤去で中身を落とす前に、出力の見本を捨てる。見本は入力のコピーなので、残したまま落とすと
+     * 同じディスクが 2 枚になり、染料も使わずに染めた 1 枚が増える (増殖)。
+     */
+    public void discardPreviewBeforeDrop() {
+        items.set(SLOT_OUTPUT, ItemStack.EMPTY);
+    }
+
+    //? if >=1.21.11 {
+    @Override
+    public void preRemoveSideEffects(BlockPos pos, BlockState state) {
+        discardPreviewBeforeDrop(); // 既定の preRemoveSideEffects が Container の全スロットを落とす
+        super.preRemoveSideEffects(pos, state);
+    }
+    //?}
+
     // ── persistence ──
 
     @Override

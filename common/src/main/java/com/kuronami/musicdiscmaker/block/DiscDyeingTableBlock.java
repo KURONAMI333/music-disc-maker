@@ -123,6 +123,7 @@ public class DiscDyeingTableBlock extends Block implements EntityBlock {
         if (!state.is(newState.getBlock())) {
             final BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof DiscDyeingTableBlockEntity table) {
+                table.discardPreviewBeforeDrop();
                 Containers.dropContents(level, pos, table);
             }
         }
@@ -134,6 +135,7 @@ public class DiscDyeingTableBlock extends Block implements EntityBlock {
         if (!state.is(newState.getBlock())) {
             final BlockEntity be = level.getBlockEntity(pos);
             if (be instanceof DiscDyeingTableBlockEntity table) {
+                table.discardPreviewBeforeDrop();
                 Containers.dropContents(level, pos, table);
             }
         }
