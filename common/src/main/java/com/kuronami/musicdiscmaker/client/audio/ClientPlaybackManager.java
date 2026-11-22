@@ -74,8 +74,7 @@ public final class ClientPlaybackManager {
      * 置くので、即時再試行の直後に空打ちしない)。回数上限 6 は予算が先に尽きるので実際には
      * 効かない (予算側だけを動かした時に回数が暴れないための歯止め)。
      */
-    private static final TransientOpenRetry.Policy SLOW_OPEN_RETRY =
-            new TransientOpenRetry.Policy(30_000L, 7_500L, 6);
+    private static final TransientOpenRetry.Policy SLOW_OPEN_RETRY = TransientOpenRetry.SLOW_OPEN;
     /** 再試行の間隔を待つ手段。中断されたら諦める (pool thread が畳まれる時に待ち続けない)。 */
     private static final TransientOpenRetry.Sleeper SLEEPER = ms -> {
         try {

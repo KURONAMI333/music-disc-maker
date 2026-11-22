@@ -2,6 +2,7 @@ package com.kuronami.musicdiscmaker.client.audio;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -15,6 +16,13 @@ import org.jetbrains.annotations.Nullable;
  * 持っている間ずっと続く</b> (聴取範囲の client 全員で)。rot した URL はこの MOD の常態なので、
  * 実地で踏む確率が高い。
  *
+ * <h2>2 つの打ち切り方</h2>
+ * 恒久的な失敗 (非公開・削除済み・地域制限など) は待っても答えが変わらないので、<b>2 回で畳む</b>
+ * ({@link #MAX_ATTEMPTS})。一時的な失敗 ({@link TransientOpenRetry#isTransient}) は金ジュークと
+ * 同じ上限 ({@link TransientOpenRetry#SLOW_OPEN}: 間隔 7.5 秒・予算 30 秒) で開き直す。
+ * どちらも、待ち時間の途中は {@link #isExhausted} が {@code true} を返して 1 Hz の keep-alive を
+ * 止める。
+ *
  * <p>金ジューク起点の再生は失敗を 1 回通知して畳むので、この歯止めを持たない
  * (server が再送しないため、畳めばそこで止まる)。周期再送を持つ経路にだけ要る。
  *
@@ -27,39 +35,110 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class LoadFailureBackoff<K> {
 
-    /** 打ち切るまでの失敗回数。 */
+    /** 恒久的な失敗を打ち切るまでの失敗回数。 */
     public static final int MAX_ATTEMPTS = 2;
 
-    private record Record(String url, int failures) {
+    private record Record(String url, int failures, long firstFailureMs, long lastFailureMs,
+            boolean transientFailure) {
     }
 
+    /** 一時的な失敗を開き直す上限。{@code null} なら恒久的な失敗の打ち切りだけを行う。 */
+    @Nullable private final TransientOpenRetry.Policy transientPolicy;
+    @Nullable private final LongSupplier clockMs;
+
     private final Map<K, Record> records = new ConcurrentHashMap<>();
+
+    /** 恒久的な失敗だけを 2 回で打ち切る (金のトロッコなど、一時的な失敗をやり直さない経路)。 */
+    public LoadFailureBackoff() {
+        this(null, null);
+    }
+
+    /**
+     * 一時的な失敗を金ジュークと同じ間隔・予算で開き直す。
+     *
+     * @param clockMs 経過を測る時計 (ms)。単調であること
+     */
+    public LoadFailureBackoff(LongSupplier clockMs) {
+        this(TransientOpenRetry.SLOW_OPEN, clockMs);
+    }
+
+    private LoadFailureBackoff(@Nullable TransientOpenRetry.Policy transientPolicy,
+            @Nullable LongSupplier clockMs) {
+        this.transientPolicy = transientPolicy;
+        this.clockMs = clockMs;
+    }
 
     /**
      * この URL のロードをもう起こしてよいか。
      *
+     * <p>一時的な失敗の待ち時間の途中も {@code true} を返す (呼び出し側は「今は起こさない」の
+     * 意味でしか使わない)。
+     *
      * @param key 対象
      * @param url ロードしようとしている URL
-     * @return 予算を使い切っている = 起こしてはいけない
+     * @return 今は起こしてはいけない
      */
     public boolean isExhausted(K key, String url) {
         final Record record = records.get(key);
-        return record != null && record.url().equals(url) && record.failures() >= MAX_ATTEMPTS;
+        if (record == null || !record.url().equals(url)) {
+            return false;
+        }
+        if (!record.transientFailure()) {
+            return record.failures() >= MAX_ATTEMPTS;
+        }
+        return !mayRetryNow(record, clockMs.getAsLong());
     }
 
     /**
      * 失敗を 1 回数える。別の URL の記録が残っていれば作り直す (曲が変わったら予算も新しい)。
+     *
+     * <p>失敗の分類を渡さない版は、恒久的な失敗として数える。
      *
      * @param key 対象
      * @param url 失敗した URL
      * @return 打ち切りに達したか (呼び出し側が「これ以上鳴らせない」を 1 度だけ出せるように)
      */
     public boolean recordFailure(K key, String url) {
+        return recordFailure(key, url, null);
+    }
+
+    /**
+     * 失敗を 1 回数える。時間を置けば直りうる失敗だけ、間隔と予算の内側で開き直す。
+     *
+     * @param key     対象
+     * @param url     失敗した URL
+     * @param failure 失敗の分類 ({@code null} 可)。{@code null} は恒久的な失敗として数える
+     * @return 打ち切りに達したか (呼び出し側が「これ以上鳴らせない」を 1 度だけ出せるように)
+     */
+    public boolean recordFailure(K key, String url, @Nullable PlaybackFailure failure) {
+        final boolean transientFailure = transientPolicy != null && clockMs != null
+                && TransientOpenRetry.isTransient(failure, url);
+        final long nowMs = clockMs == null ? 0L : clockMs.getAsLong();
         final Record updated = records.compute(key, (ignored, previous) ->
                 previous != null && previous.url().equals(url)
-                        ? new Record(url, previous.failures() + 1)
-                        : new Record(url, 1));
-        return updated.failures() >= MAX_ATTEMPTS;
+                        ? new Record(url, previous.failures() + 1, previous.firstFailureMs(),
+                                nowMs, transientFailure)
+                        : new Record(url, 1, nowMs, nowMs, transientFailure));
+        if (!updated.transientFailure()) {
+            return updated.failures() >= MAX_ATTEMPTS;
+        }
+        return budgetSpent(updated);
+    }
+
+    /**
+     * 直近の失敗から間隔が経ち、最初の失敗から予算と回数を使い切っていないか。
+     * {@link TransientOpenRetry#run} と同じ判定 (次の試行の前に間隔を置く)。
+     */
+    private boolean mayRetryNow(Record record, long nowMs) {
+        return !budgetSpent(record)
+                && nowMs - record.lastFailureMs() >= transientPolicy.delayMs();
+    }
+
+    /** 回数上限か予算を使い切ったか (待ち時間は見ない)。 */
+    private boolean budgetSpent(Record record) {
+        return record.failures() >= transientPolicy.maxAttempts()
+                || record.lastFailureMs() - record.firstFailureMs() + transientPolicy.delayMs()
+                        > transientPolicy.budgetMs();
     }
 
     /**

@@ -49,8 +49,8 @@ import net.minecraft.world.phys.Vec3;
  * 1 回へ畳み (<b>上限に当たった時に黙って鳴らないのが最悪</b>＝設計上の決定なので出すのはやめない)、
  * <b>再試行</b>は {@link #refusedByConcurrencyLimit} をロードを起こす<b>前</b>にも置いて潰す。
  * 後ろだけで見ると、枠が埋まっている間じゅう毎秒 URL を開いては閉じることになる — チャットは
- * 静かでも回線を叩き続ける。ここで {@link LoadFailureBackoff} を使わないのは、あれが恒久的な
- * 打ち切りだから (枠が空いても鳴らなくなる)。
+ * 静かでも回線を叩き続ける。ここで {@link LoadFailureBackoff} を使わないのは、あれが失敗を
+ * 数えて打ち切る仕組みだから (枠が空いても鳴らなくなる)。
  */
 public final class BoomboxClientPlayback {
 
@@ -120,7 +120,11 @@ public final class BoomboxClientPlayback {
 
     private static final Map<Long, StartedBehind> STARTED_BEHIND = new ConcurrentHashMap<>();
 
-    private static final LoadFailureBackoff<Long> BACKOFF = new LoadFailureBackoff<>();
+    /**
+     * 一時的な失敗は金ジュークと同じ間隔・予算で開き直す (1 Hz の keep-alive は待ち時間の間ここで止まる)。
+     */
+    private static final LoadFailureBackoff<Long> BACKOFF =
+            new LoadFailureBackoff<>(BoomboxClientPlayback::playbackClockMs);
 
     /** 同時再生上限の報告の重複抑止 (1 Hz の keep-alive でチャットを埋めない)。 */
     private static final PlaybackFailureNotices LIMIT_NOTICES = new PlaybackFailureNotices();
@@ -184,7 +188,7 @@ public final class BoomboxClientPlayback {
             return; // 同じ曲をロード中。ここで起こし直すと 1 秒ごとに永久リトライになる。
         }
         if (BACKOFF.isExhausted(id, track.sourceKey())) {
-            return; // 同じ URL で 2 回落ちている。keep-alive のたびに繋ぎ直すのをここで止める
+            return; // 打ち切り、または一時的な失敗の待ち時間の途中。keep-alive のたびに繋ぎ直すのをここで止める
         }
         teardown(id); // 予算は畳まない (畳むと失敗 → 再送 → 予算リセットの輪が閉じない)
         // 上限はロードを起こす前に見る。後ろだけで見ると、枠が埋まっている間じゅう
@@ -249,7 +253,7 @@ public final class BoomboxClientPlayback {
             // ロード失敗。ガードを外しただけだと次の keep-alive (1 秒後) が必ず繋ぎ直す。
             // 報告は予算を使い切った 1 回だけ (毎回出すと 1 Hz でチャットが埋まる)。
             SESSIONS.abandon(id, token);
-            if (BACKOFF.recordFailure(id, track.sourceKey())) {
+            if (BACKOFF.recordFailure(id, track.sourceKey(), failure)) {
                 final PlaybackFailure shown = failure == null ? PlaybackFailure.streamUnavailable() : failure;
                 PlaybackFailureReport.report(track, shown);
                 BoomboxFailures.get().record(payload, shown);
