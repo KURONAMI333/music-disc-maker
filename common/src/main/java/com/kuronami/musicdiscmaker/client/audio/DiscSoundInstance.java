@@ -1,26 +1,13 @@
 package com.kuronami.musicdiscmaker.client.audio;
 
 import java.util.concurrent.CompletableFuture;
-//? if >=1.21.2 {
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-//?} elif >=1.21 {
-/*import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-*/
-//?} else {
-//?}
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import com.kuronami.musicdiscmaker.Config;
-//? if >=1.21.2 {
 import com.kuronami.musicdiscmaker.MusicDiscMaker;
-//?} elif >=1.21 {
-/*import com.kuronami.musicdiscmaker.MusicDiscMaker;
-*/
-//?} else {
-//?}
 import com.kuronami.musicdiscmaker.block.GoldenJukeboxBlockEntity;
 //? if >=1.21.2 {
 //?} elif >=1.21 {
@@ -94,6 +81,14 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
 */
 //?} else {
 /*public class DiscSoundInstance extends AbstractTickableSoundInstance implements PlaybackVoice, SoundEngineAcceptance.Engine, CustomAudioStreamProvider {
+
+    private static final ExecutorService PREBUFFER = Executors.newCachedThreadPool(runnable -> {
+        final Thread thread = new Thread(runnable, "music_disc_maker-prebuffer");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private static final long PREBUFFER_BUDGET_MS = 10_000L;
 */
 //?}
 
@@ -869,7 +864,8 @@ public WeighedSoundEvents resolve(SoundManager handler) {
         // Speaker は共有 PCM ring から即時に読む。別 worker で先に cursor を固定すると、
         // worker 待ち/queue 準備の時間が Golden とのずれとして残る。
         if (s.isSynchronizedSpeaker()) return s.whenMasterAttached();
-        //? if >=1.21 {
+        // 1.20.1 も同じ先読みを通す。SoundEngine は stream の future を join せず thenAccept で
+        // 受けるので、prefill の後に complete しても他の帯と同じ順序で鳴り始める。
         final CompletableFuture<AudioStream> ready = new CompletableFuture<>();
         try {
             PREBUFFER.execute(() -> {
@@ -888,10 +884,6 @@ public WeighedSoundEvents resolve(SoundManager handler) {
             ready.complete(s);
         }
         return ready;
-        //?} else {
-/*        return CompletableFuture.completedFuture(s);
-        */
-        //?}
     }
 
     @Override
