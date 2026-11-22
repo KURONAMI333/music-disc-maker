@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.1.5
+
+- Fixed joining or creating a world crashing on Fabric 1.20.1 with an "invalid player data" disconnect.
+- Fixed the game failing to start on NeoForge with an older Sophisticated Core installed.
+- Fixed the game freezing when changing dimension while a Speaker was playing.
+- Fixed local songs stuttering for the first few seconds on Minecraft 1.20.1.
+- A Boombox track that fails to load for a moment (network trouble, YouTube refusing briefly) now keeps trying for up to 30 seconds, the same as the Golden Jukebox, instead of giving up after two tries.
+- When a Boombox shows a song as playing but no sound comes out, it now tries the song again instead of staying silent, and logs/latest.log records why the sound didn't play.
+- A Boombox carried on an Elytra can now be heard by the players it flies toward. The sound comes in right away when it gets in range instead of fading in.
+- With a TV from Vista & Music Disc Maker attached, a jukebox now plays at its position again: direction, volume and range work the same as without a TV.
+- Breaking a Disc Dyeing Table with a disc inside no longer drops an extra dyed copy of the disc.
+
+Use the same Music Disc Maker version on the server and all clients.
+
 ## 3.1.4
 
 - Fixed the game crashing when opening the controls of the Minecart with Golden Jukebox on Forge 1.20.1.
