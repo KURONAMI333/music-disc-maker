@@ -155,8 +155,14 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
 
     /** フラットモードの範囲ゲートの履歴幅 (ブロック)。 */
     private static final double GATE_HYSTERESIS = 1.0;
-    /** 範囲ゲートの立ち上がり/立ち下がりに掛ける tick 数 (20 tick = 1 秒)。 */
-    private static final int GATE_FADE_TICKS = 15;
+    /**
+     * 範囲ゲートの立ち上がりに掛ける tick 数 (20 tick = 1 秒)。短くしてあるのは、エリトラで飛んでくる
+     * ブームボックスが範囲 (16 ブロック) を 0.5〜1 秒で通り抜けるため。立ち上がりが 15 tick だと
+     * 音量が上がり切る前に通り過ぎ、飛んでこられた側には聞こえなかった (CF kettlehelmet 2026-10-24)。
+     */
+    private static final int GATE_RISE_TICKS = 4;
+    /** 範囲ゲートの立ち下がりに掛ける tick 数。範囲の端を出る時に音が途切れて聞こえないよう長めに残す。 */
+    private static final int GATE_FALL_TICKS = 15;
 
     // 構築子は package-private。compat 経路 (compat.*) は CompatPlayback を通るしか作る手段が無く、
     // そこが失敗の届け先を必ず繋ぐ。作るだけで繋がない経路を書くとコンパイルが通らない
@@ -427,11 +433,10 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
             flatGateSettled = true;
             return;
         }
-        final float step = 1.0F / GATE_FADE_TICKS;
         if (flatGate < target) {
-            flatGate = Math.min(target, flatGate + step);
+            flatGate = Math.min(target, flatGate + 1.0F / GATE_RISE_TICKS);
         } else if (flatGate > target) {
-            flatGate = Math.max(target, flatGate - step);
+            flatGate = Math.max(target, flatGate - 1.0F / GATE_FALL_TICKS);
         }
     }
 
