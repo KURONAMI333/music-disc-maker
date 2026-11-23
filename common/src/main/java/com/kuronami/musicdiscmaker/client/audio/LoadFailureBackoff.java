@@ -111,8 +111,24 @@ public final class LoadFailureBackoff<K> {
      * @return 打ち切りに達したか (呼び出し側が「これ以上鳴らせない」を 1 度だけ出せるように)
      */
     public boolean recordFailure(K key, String url, @Nullable PlaybackFailure failure) {
-        final boolean transientFailure = transientPolicy != null && clockMs != null
-                && TransientOpenRetry.isTransient(failure, url);
+        return record(key, url, transientPolicy != null && clockMs != null
+                && TransientOpenRetry.isTransient(failure, url));
+    }
+
+    /**
+     * 失敗の分類によらず、時間を置けば直りうる失敗として 1 回数える (間隔と予算の内側で開き直す)。
+     *
+     * <p>「開けたのに実音が来ない」期限切れ用。engine の拒否 ({@code SOUND_ENGINE}) は分類上は
+     * 恒久的な失敗だが、実際は他の音で channel が埋まった等の一時的な理由が多く、
+     * 理由が拒否か無言かで再試行の間隔が変わらないようにする。
+     *
+     * @return 打ち切りに達したか
+     */
+    public boolean recordTimedFailure(K key, String url) {
+        return record(key, url, transientPolicy != null && clockMs != null);
+    }
+
+    private boolean record(K key, String url, boolean transientFailure) {
         final long nowMs = clockMs == null ? 0L : clockMs.getAsLong();
         final Record updated = records.compute(key, (ignored, previous) ->
                 previous != null && previous.url().equals(url)

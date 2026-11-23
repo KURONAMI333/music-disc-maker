@@ -159,6 +159,27 @@ class BoomboxSilentDeadlineTest {
     }
 
     @Test
+    void aRejectedDeadlineRetriesOnTheSameIntervalAndBudgetAsASilentOne() {
+        // engine の拒否 (SOUND_ENGINE) は分類上は恒久的な失敗。recordFailure に渡すと 1 Hz で
+        // 1 回だけ開き直して打ち切る。期限切れは理由によらず時間の予算で数える。
+        assertFalse(noAudio.recordTimedFailure(KEY, SONG.sourceKey()), "1 回目の拒否で打ち切っている");
+        assertTrue(noAudio.isExhausted(KEY, SONG.sourceKey()),
+                "拒否の直後に 1 Hz で開き直している (間隔 7.5 秒を待っていない)");
+
+        clock.addAndGet(TransientOpenRetry.SLOW_OPEN.delayMs());
+        assertFalse(noAudio.isExhausted(KEY, SONG.sourceKey()), "間隔を過ぎても 1 回も試せない");
+
+        clock.addAndGet(PlaybackSessions.FIRST_AUDIO_DEADLINE_MS);
+        assertTrue(noAudio.recordTimedFailure(KEY, SONG.sourceKey()), "2 回目の期限切れで打ち切っていない");
+
+        // 対照: 分類どおりに数えると、間隔を待たずに開き直してしまう (直した穴)。
+        final LoadFailureBackoff<Long> byKind = new LoadFailureBackoff<>(clock::get);
+        byKind.recordFailure(KEY, SONG.sourceKey(), REJECTED);
+        assertFalse(byKind.isExhausted(KEY, SONG.sourceKey()),
+                "前提が変わった: 拒否を分類どおりに数えても間隔を待つなら、この試験の対照は不要");
+    }
+
+    @Test
     void aMutedDeadlineIsNotCountedAsANoAudioFailure() {
         final int token = startInstalled(1L, SONG);
         assertEquals(PlaybackFailure.soundMuted(),

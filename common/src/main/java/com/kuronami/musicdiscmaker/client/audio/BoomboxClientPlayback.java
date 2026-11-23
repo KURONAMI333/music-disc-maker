@@ -418,7 +418,8 @@ public final class BoomboxClientPlayback {
         if (rejected != null) {
             // 期限まで開栓しなかった = 拒否は本当だった。理由は engine のものを使う。
             // 頻度の抑止は resolveHeldEngineRejection (startNotices) 側で済んでいるので重ねない。
-            NO_AUDIO_BACKOFF.recordFailure(id, track.sourceKey(), rejected);
+            // 報告は engine の理由で出すが、再試行は無言の期限切れと同じ間隔・予算に載せる。
+            NO_AUDIO_BACKOFF.recordTimedFailure(id, track.sourceKey());
             PlaybackFailureReport.report(track, rejected);
             BoomboxFailures.get().record(payload, rejected);
             teardown(id); // 音源と channel を手放し、ACTIVE から外す (次の keep-alive を START に戻す)
@@ -433,7 +434,7 @@ public final class BoomboxClientPlayback {
         final PlaybackFailure show = PlaybackFailure.streamUnavailable();
         // 報告の可否は stop より先に決める (stop は世代を進めるので、後だと必ず null になる)。
         final boolean report = SESSIONS.firstAudioDeadlineFailure(id, token, show) != null;
-        NO_AUDIO_BACKOFF.recordFailure(id, track.sourceKey(), show);
+        NO_AUDIO_BACKOFF.recordTimedFailure(id, track.sourceKey());
         BoomboxFailures.get().record(payload, show);
         teardown(id);
         if (report) {
