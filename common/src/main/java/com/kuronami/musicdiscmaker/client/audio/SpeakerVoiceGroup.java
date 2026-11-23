@@ -152,8 +152,12 @@ final class SpeakerVoiceGroup implements PlaybackVoice {
      * Golden が生きているので false。engine の map は client thread からしか読まない。
      */
     private boolean engineWideStopNow() {
-        return RecreateDecision.engineWideStop(Minecraft.getInstance().isSameThread(),
-                source.isVoiceStopped());
+        // 音声スレッドからの通知では Golden の状態 (engine の HashMap と stopAndRelease) に触らない。
+        // 判定は 50ms 後の render thread の再建でやり直される。
+        if (!Minecraft.getInstance().isSameThread()) {
+            return false;
+        }
+        return RecreateDecision.engineWideStop(true, source.isVoiceStopped());
     }
 
     /** 溜まった再建を 50ms 後の render thread で流す。予約は 1 本だけ。 */
