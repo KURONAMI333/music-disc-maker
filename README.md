@@ -73,7 +73,7 @@ All Rights Reserved. Free to include in any modpack, on any platform, monetised 
 
 ## Downloads and support
 
-The features above describe the v3 series. Download a v3 file matching your Minecraft version and loader from [Modrinth Versions](https://modrinth.com/mod/music-disc-maker/versions). The [CurseForge files page](https://www.curseforge.com/minecraft/mc-mods/music-disc-maker/files/all) is another download route; check the file version there before installing.
+The features above describe the v3 series. Download a v3 file matching your Minecraft version and loader from the [CurseForge files page](https://www.curseforge.com/minecraft/mc-mods/music-disc-maker/files/all), and check the file version there before installing.
 
 The [GitHub v2.2.3 release](https://github.com/KURONAMI333/music-disc-maker/releases/tag/v2.2.3) is from the earlier v2 series and does not include all v3 features described above.
 
