@@ -11,6 +11,7 @@
 - A Boombox carried on an Elytra can now be heard by the players it flies toward. The sound comes in right away when it gets in range instead of fading in.
 - With a TV from Vista & Music Disc Maker attached, a jukebox now plays at its position again: direction, volume and range work the same as without a TV.
 - Breaking a Disc Dyeing Table with a disc inside no longer drops an extra dyed copy of the disc.
+- Dragging the seek bar on a Boombox now works for vanilla music discs too, instead of jumping back.
 
 Use the same Music Disc Maker version on the server and all clients.
 

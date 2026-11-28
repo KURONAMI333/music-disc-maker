@@ -797,8 +797,9 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         public boolean mouseReleased(MouseButtonEvent event) {
             if (scrubbing && event.button() == 0) {
                 scrubbing = false;
-                final CustomTrackData track = currentTrack();
-                if (track != null) sendControl(ControlBoomboxPayload.SEEK, Math.round(scrubFraction * track.durationMs()));
+                // currentDurationMs() covers vanilla discs too; currentTrack() is null for them.
+                final long duration = currentDurationMs();
+                if (duration > 0L) sendControl(ControlBoomboxPayload.SEEK, Math.round(scrubFraction * duration));
                 return true;
             }
             return false;
@@ -824,8 +825,9 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         public boolean mouseReleased(double mouseX, double mouseY, int button) {
             if (scrubbing && button == 0) {
                 scrubbing = false;
-                final CustomTrackData track = currentTrack();
-                if (track != null) sendControl(ControlBoomboxPayload.SEEK, Math.round(scrubFraction * track.durationMs()));
+                // currentDurationMs() covers vanilla discs too; currentTrack() is null for them.
+                final long duration = currentDurationMs();
+                if (duration > 0L) sendControl(ControlBoomboxPayload.SEEK, Math.round(scrubFraction * duration));
                 return true;
             }
             return false;
