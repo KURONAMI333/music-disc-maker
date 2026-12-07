@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.6
+
+- The download is about 11 MB smaller on Minecraft 1.21 and later. Audio libraries for 32-bit systems, which these Minecraft versions do not support, are no longer included.
+- Playing discs uses less CPU and memory, especially with many Speakers, Boomboxes or Golden Jukeboxes playing at once.
+- Disc covers use less video memory.
+- A disc cover that failed to load once (for example during network trouble) now loads again later, instead of staying blank until you rejoin.
+- A Minecart with Golden Jukebox now keeps playing from the same spot after reloading resources (F3+T), instead of going silent for a moment.
+- The shuffle and repeat buttons on a Golden Jukebox no longer flicker back for a moment when clicked on a server.
+- Leaving a world while a song in a backpack or Pocket Jukebox is still loading no longer makes it start playing in the next world on NeoForge and Fabric.
+- Players in Spectator mode can no longer change a Golden Jukebox's settings or seek.
+
+Use the same Music Disc Maker version on the server and all clients.
+
 ## 3.1.5
 
 - Fixed joining or creating a world crashing on Fabric 1.20.1 with an "invalid player data" disconnect.
