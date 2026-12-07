@@ -1,11 +1,14 @@
 package com.kuronami.musicdiscmaker.lavaplayer;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -73,13 +76,33 @@ final class MkaWriter {
      */
     static void write(Path file, List<OpusPacket> packets) throws IOException {
         Objects.requireNonNull(file, "file");
-        Files.write(file, document(packets));
+        if (packets == null || packets.isEmpty()) {
+            throw new IllegalArgumentException("No Opus packets");
+        }
+        try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(file))) {
+            writeTo(out, packets);
+        }
     }
 
     /**
      * 文書全体を byte 列として返す。生成物の内容をメモリ上で検査する試験用。
+     * 中身は {@link #writeTo(OutputStream, List)} と共有するため、出力は 1 バイト単位で一致する。
      */
     static byte[] document(List<OpusPacket> packets) {
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            writeTo(out, packets);
+        } catch (final IOException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * packet 列を stream へ直接書き出す。文書全体を byte 列にしないため、保存時の
+     * 多重コピーが無い。要素サイズは事前に正確に計算できる (EBML の vint は値から長さが決まる)。
+     */
+    static void writeTo(OutputStream out, List<OpusPacket> packets) throws IOException {
         if (packets == null || packets.isEmpty()) {
             throw new IllegalArgumentException("No Opus packets");
         }
@@ -88,8 +111,108 @@ final class MkaWriter {
             totalNs += packet.durationNs;
         }
         final double durationMs = (double) totalNs / (double) TIMESTAMP_SCALE_NS;
-        return cat(ebmlHeader(), el(0x18538067L,
-                cat(info(durationMs), tracks(), clusters(packets))));
+        final byte[] infoBytes = info(durationMs);
+        final byte[] tracksBytes = tracks();
+        final List<ClusterSpan> spans = clusterSpans(packets);
+        long segmentPayload = (long) infoBytes.length + tracksBytes.length;
+        for (final ClusterSpan span : spans) {
+            segmentPayload += idLength(0x1F43B675L) + vintSizeLength(span.payloadSize()) + span.payloadSize();
+        }
+        out.write(ebmlHeader());
+        writeIdTo(out, 0x18538067L);
+        writeVintSizeTo(out, segmentPayload);
+        out.write(infoBytes);
+        out.write(tracksBytes);
+        long packetStartNs = 0L;
+        for (final ClusterSpan span : spans) {
+            writeIdTo(out, 0x1F43B675L);
+            writeVintSizeTo(out, span.payloadSize());
+            out.write(span.timestampElement());
+            for (int i = span.from(); i < span.toExclusive(); i++) {
+                final OpusPacket packet = packets.get(i);
+                final long packetStartMs = Math.round(packetStartNs / (double) TIMESTAMP_SCALE_NS);
+                final int relative = (int) (packetStartMs - span.startMs());
+                writeIdTo(out, 0xA3L);
+                writeVintSizeTo(out, 4L + packet.data().length);
+                out.write(0x81); // TrackNumber = 1 (EBML vint)
+                out.write((relative >>> 8) & 0xFF);
+                out.write(relative & 0xFF);
+                out.write(0x80); // keyframe, lacing なし
+                out.write(packet.data());
+                packetStartNs += packet.durationNs();
+            }
+        }
+    }
+
+    /** 1 cluster の範囲と、その payload サイズ (timestamp 要素込み)。 */
+    private record ClusterSpan(int from, int toExclusive, long startMs, byte[] timestampElement,
+            long payloadSize) {
+    }
+
+    /**
+     * cluster の切り分けとサイズを事前に数える。切り分けの規則は従来の組み立てと同一
+     * (block 相対 timecode が {@link #MAX_CLUSTER_MS} を超える packet の手前で切る)。
+     */
+    private static List<ClusterSpan> clusterSpans(List<OpusPacket> packets) {
+        final List<ClusterSpan> spans = new ArrayList<>();
+        long packetStartNs = 0L;
+        int index = 0;
+        while (index < packets.size()) {
+            final long clusterStartMs = Math.round(packetStartNs / (double) TIMESTAMP_SCALE_NS);
+            final byte[] timestampElement = uintEl(0xE7L, clusterStartMs);
+            long payloadSize = timestampElement.length;
+            final int from = index;
+            long cursorNs = packetStartNs;
+            while (index < packets.size()) {
+                final long packetStartMs = Math.round(cursorNs / (double) TIMESTAMP_SCALE_NS);
+                if (index > from && packetStartMs - clusterStartMs > MAX_CLUSTER_MS) {
+                    break;
+                }
+                final OpusPacket packet = packets.get(index);
+                // SimpleBlock 要素 = id(1) + size vint + track(1) + timecode(2) + flags(1) + data
+                payloadSize += 1L + vintSizeLength(4L + packet.data().length) + 4L + packet.data().length;
+                cursorNs += packet.durationNs();
+                index++;
+            }
+            spans.add(new ClusterSpan(from, index, clusterStartMs, timestampElement, payloadSize));
+            packetStartNs = cursorNs;
+        }
+        return spans;
+    }
+
+    /** EBML vint size のバイト長。{@link #writeVintSizeTo} と同じ規則で数える。 */
+    private static int vintSizeLength(long value) {
+        for (int len = 1; len <= 8; len++) {
+            if (value <= (1L << (7 * len)) - 2L) {
+                return len;
+            }
+        }
+        throw new IllegalArgumentException("EBML element too large");
+    }
+
+    /** EBML ID のバイト長。{@link #writeIdTo} と同じ規則で数える。 */
+    private static int idLength(long id) {
+        int len = 1;
+        while (len < 4 && (id >>> (8 * len)) != 0L) {
+            len++;
+        }
+        return len;
+    }
+
+    /** EBML ID は先頭の marker bit を落とさず、そのままのバイト列で出す。 */
+    private static void writeIdTo(OutputStream out, long id) throws IOException {
+        final int len = idLength(id);
+        for (int i = len - 1; i >= 0; i--) {
+            out.write((int) (id >>> (8 * i)) & 0xFF);
+        }
+    }
+
+    private static void writeVintSizeTo(OutputStream out, long value) throws IOException {
+        final int len = vintSizeLength(value);
+        final long coded = value | (1L << (7 * len));
+        for (int i = len - 1; i >= 0; i--) {
+            out.write((int) (coded >>> (8 * i)) & 0xFF);
+        }
     }
 
     // ---------- 構築 ----------
@@ -146,42 +269,6 @@ final class MkaWriter {
                 .putShort((short) 0)
                 .put((byte) 0)
                 .array();
-    }
-
-    private static byte[] clusters(List<OpusPacket> packets) {
-        final ByteArrayOutputStream out = new ByteArrayOutputStream();
-        ByteArrayOutputStream clusterBlocks = new ByteArrayOutputStream();
-        long clusterStartMs = 0L;
-        long packetStartNs = 0L;
-        for (final OpusPacket packet : packets) {
-            final long packetStartMs = Math.round(packetStartNs / (double) TIMESTAMP_SCALE_NS);
-            if (clusterBlocks.size() > 0 && packetStartMs - clusterStartMs > MAX_CLUSTER_MS) {
-                writeCluster(out, clusterStartMs, clusterBlocks.toByteArray());
-                clusterBlocks = new ByteArrayOutputStream();
-            }
-            if (clusterBlocks.size() == 0) {
-                clusterStartMs = packetStartMs;
-            }
-            final int relative = (int) (packetStartMs - clusterStartMs);
-            clusterBlocks.writeBytes(simpleBlock(relative, packet.data()));
-            packetStartNs += packet.durationNs;
-        }
-        writeCluster(out, clusterStartMs, clusterBlocks.toByteArray());
-        return out.toByteArray();
-    }
-
-    private static void writeCluster(ByteArrayOutputStream out, long startMs, byte[] blocks) {
-        out.writeBytes(el(0x1F43B675L, cat(uintEl(0xE7L, startMs), blocks)));
-    }
-
-    /** track 1・keyframe・lacing なしの SimpleBlock (block 内 packet はちょうど 1 個)。 */
-    private static byte[] simpleBlock(int relativeTimecode, byte[] packet) {
-        final ByteBuffer block = ByteBuffer.allocate(4 + packet.length);
-        block.put((byte) 0x81);                  // TrackNumber = 1 (EBML vint)
-        block.putShort((short) relativeTimecode); // cluster 起点の相対 timecode (tick)
-        block.put((byte) 0x80);                  // keyframe, lacing なし
-        block.put(packet);
-        return el(0xA3L, block.array());
     }
 
     // ---------- EBML プリミティブ ----------

@@ -9,6 +9,9 @@ import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.sedmelluq.discord.lavaplayer.container.flac.FlacStreamInfo;
 import com.sedmelluq.discord.lavaplayer.container.flac.frame.FlacFrameReader;
 import com.sedmelluq.discord.lavaplayer.container.matroska.MatroskaStreamingFile;
@@ -31,6 +34,8 @@ import com.sedmelluq.discord.lavaplayer.tools.io.BitStreamReader;
  * 映像つき MKV でも FLAC だけが流れる。
  */
 final class MatroskaFlacPcmDecoder implements PcmDecoder {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MatroskaFlacPcmDecoder.class);
 
     private static final String CODEC_FLAC = "A_FLAC";
     private static final int PIPE_BYTES = 64 * 1024;
@@ -195,6 +200,10 @@ final class MatroskaFlacPcmDecoder implements PcmDecoder {
                 } catch (final InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+                if (feeder.isAlive()) {
+                    LOGGER.warn("The matroska feeder thread ({}) did not stop within 1000ms; "
+                            + "leaving it behind with the file handle", feeder.getName());
+                }
             }
             closeQuietly(seekable);
         }
@@ -217,6 +226,9 @@ final class MatroskaFlacPcmDecoder implements PcmDecoder {
             PipedOutputStream out, AtomicReference<Throwable> failure) {
         try {
             matroska.provideFrames(new MatroskaTrackConsumer() {
+
+                /** block コピー用の grow-only バッファ (feeder スレッド 1 本からのみ使う)。 */
+                private byte[] scratch = new byte[8 * 1024];
                 @Override
                 public MatroskaFileTrack getTrack() {
                     return track;
@@ -236,14 +248,25 @@ final class MatroskaFlacPcmDecoder implements PcmDecoder {
 
                 @Override
                 public void consume(ByteBuffer data) throws InterruptedException {
-                    final byte[] bytes = new byte[data.remaining()];
-                    data.get(bytes);
+                    final int length = data.remaining();
+                    if (length <= 0) {
+                        return;
+                    }
                     try {
-                        out.write(bytes, 0, bytes.length);
+                        if (data.hasArray()) {
+                            out.write(data.array(), data.arrayOffset() + data.position(), length);
+                        } else {
+                            if (scratch.length < length) {
+                                scratch = new byte[length];
+                            }
+                            data.get(scratch, 0, length);
+                            out.write(scratch, 0, length);
+                        }
                     } catch (final IOException closed) {
                         // 読み側が閉じた (close・失敗)。続けても無駄なので補助スレッドを抜ける。
                         throw new InterruptedException("reader closed");
                     }
+                    data.position(data.limit());
                 }
 
                 @Override

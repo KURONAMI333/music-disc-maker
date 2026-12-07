@@ -1,6 +1,8 @@
 package com.kuronami.musicdiscmaker.lavaplayer;
 
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -360,6 +362,11 @@ final class MusicServiceLookup {
     /** 曲の {@code "artist"} オブジェクト。contributors 内の {@code "type":"artist"} とは別物。 */
     private static final Pattern ARTIST_OBJECT = Pattern.compile("\"artist\"\\s*:\\s*\\{");
 
+    /** {@code "<field>":"..."} のパターン。欄名は固定の数種類だけなので、作って使い回す。 */
+    private static final Map<String, Pattern> JSON_STRING_PATTERNS = new ConcurrentHashMap<>();
+    /** {@code "<field>":123} のパターン。 */
+    private static final Map<String, Pattern> JSON_LONG_PATTERNS = new ConcurrentHashMap<>();
+
     /**
      * Deezer の {@code "artist":{"id":...,"name":"..."}} から名前を取る。
      *
@@ -414,15 +421,17 @@ final class MusicServiceLookup {
      * 戻すと、値の中の本物のバックスラッシュがもう一段崩れる。
      */
     private static String jsonString(String json, String field) {
-        final Matcher m = Pattern.compile("\"" + Pattern.quote(field)
-                + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(json);
+        final Pattern pattern = JSON_STRING_PATTERNS.computeIfAbsent(field, f -> Pattern.compile("\""
+                + Pattern.quote(f) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\""));
+        final Matcher m = pattern.matcher(json);
         return m.find() ? unescapeJson(m.group(1)) : null;
     }
 
     /** JSON の {@code "<field>":123} を 1 つ取り出す。無ければ {@code 0}。 */
     private static long jsonLong(String json, String field) {
-        final Matcher m = Pattern.compile("\"" + Pattern.quote(field)
-                + "\"\\s*:\\s*(-?\\d+)").matcher(json);
+        final Pattern pattern = JSON_LONG_PATTERNS.computeIfAbsent(field, f -> Pattern.compile("\""
+                + Pattern.quote(f) + "\"\\s*:\\s*(-?\\d+)"));
+        final Matcher m = pattern.matcher(json);
         return m.find() ? Math.max(0L, Long.parseLong(m.group(1))) : 0L;
     }
 

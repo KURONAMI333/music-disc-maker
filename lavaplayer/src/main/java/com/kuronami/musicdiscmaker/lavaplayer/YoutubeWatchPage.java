@@ -8,9 +8,9 @@ import java.util.regex.Pattern;
 
 import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -53,26 +53,21 @@ final class YoutubeWatchPage {
         }
         final String expectedVideoId = url.group(1);
         final int timeout = (int) Math.min(timeoutMs, Integer.MAX_VALUE);
-        final RequestConfig cfg = RequestConfig.custom()
-                .setConnectTimeout(timeout)
-                .setSocketTimeout(timeout)
-                .setConnectionRequestTimeout(timeout)
-                .setRedirectsEnabled(false)
-                .build();
+        final RequestConfig cfg = SharedHttp.requestConfig(timeout);
         final long deadline = System.currentTimeMillis() + timeoutMs;
-        try (CloseableHttpClient http = HttpClients.custom()
-                .disableRedirectHandling()
-                .setDefaultRequestConfig(cfg)
-                .build()) {
-            final HttpGet get = new HttpGet(watchUrl);
-            get.setHeader("Accept-Language", "en");
-            final Result found = http.execute(get, response -> {
-                if (response.getStatusLine().getStatusCode() != HttpStatus.SC_OK) {
-                    return Result.EMPTY;
-                }
-                return scan(new InputStreamReader(response.getEntity().getContent(),
-                        StandardCharsets.UTF_8), expectedVideoId, deadline);
-            });
+        final HttpGet get = new HttpGet(watchUrl);
+        get.setConfig(cfg);
+        get.setHeader("Accept-Language", "en");
+        try (CloseableHttpResponse response = SharedHttp.client().execute(get)) {
+            if (response.getStatusLine().getStatusCode() != HttpStatus.SC_OK) {
+                EntityUtils.consumeQuietly(response.getEntity());
+                return Result.EMPTY;
+            }
+            if (response.getEntity() == null) {
+                return Result.EMPTY;
+            }
+            final Result found = scan(new InputStreamReader(response.getEntity().getContent(),
+                    StandardCharsets.UTF_8), expectedVideoId, deadline);
             if (found == null || found.equals(Result.EMPTY)) {
                 LOGGER.debug("No matching video details on the watch page ({})", watchUrl);
                 return Result.EMPTY;
@@ -98,6 +93,16 @@ final class YoutubeWatchPage {
         }
         final StringBuilder page = new StringBuilder();
         final char[] buffer = new char[CHUNK_CHARS];
+        // 増分走査の状態。chunk を足すたびに先頭から探し直すと O(N²) になるため、
+        // marker・object 開始・JSON の括弧/文字列の状態を保持して続きだけを見る。
+        int markerIndex = -1;
+        int markerSearchFrom = 0;
+        int braceSearchFrom = 0;
+        int objectStart = -1;
+        int scanPos = 0;
+        int depth = 0;
+        boolean quoted = false;
+        boolean escaped = false;
         while (page.length() < MAX_SCAN_CHARS && System.currentTimeMillis() <= deadline) {
             final int maximum = Math.min(buffer.length, MAX_SCAN_CHARS - page.length());
             final int read = reader.read(buffer, 0, maximum);
@@ -108,9 +113,54 @@ final class YoutubeWatchPage {
                 continue;
             }
             page.append(buffer, 0, read);
-            final Result result = videoDetails(page, expectedVideoId);
-            if (result != null) {
-                return result;
+            if (objectStart < 0) {
+                if (markerIndex < 0) {
+                    final int at = page.indexOf(VIDEO_DETAILS_MARKER, markerSearchFrom);
+                    if (at >= 0) {
+                        markerIndex = at;
+                    } else {
+                        // marker は chunk 境界で割れうる。末尾の (長さ - 1) 字から探し直す。
+                        markerSearchFrom = Math.max(markerSearchFrom,
+                                page.length() - (VIDEO_DETAILS_MARKER.length() - 1));
+                    }
+                }
+                if (markerIndex >= 0) {
+                    final int brace = page.indexOf("{",
+                            Math.max(braceSearchFrom, markerIndex + VIDEO_DETAILS_MARKER.length()));
+                    if (brace >= 0) {
+                        objectStart = brace;
+                        scanPos = brace;
+                    } else {
+                        braceSearchFrom = page.length();
+                    }
+                }
+            }
+            if (objectStart >= 0) {
+                int end = -1;
+                while (scanPos < page.length()) {
+                    final char current = page.charAt(scanPos++);
+                    if (quoted) {
+                        if (escaped) {
+                            escaped = false;
+                        } else if (current == '\\') {
+                            escaped = true;
+                        } else if (current == '"') {
+                            quoted = false;
+                        }
+                        continue;
+                    }
+                    if (current == '"') {
+                        quoted = true;
+                    } else if (current == '{') {
+                        depth++;
+                    } else if (current == '}' && --depth == 0) {
+                        end = scanPos - 1;
+                        break;
+                    }
+                }
+                if (end >= 0) {
+                    return parseVideoDetails(page.substring(objectStart, end + 1), expectedVideoId);
+                }
             }
         }
         if (System.currentTimeMillis() > deadline) {
@@ -124,22 +174,10 @@ final class YoutubeWatchPage {
         return Result.EMPTY;
     }
 
-    /** videoDetailsが未完ならnull、完成して不採用ならEMPTYを返す。 */
-    private static Result videoDetails(StringBuilder page, String expectedVideoId) {
-        final int marker = page.indexOf(VIDEO_DETAILS_MARKER);
-        if (marker < 0) {
-            return null;
-        }
-        final int start = page.indexOf("{", marker + VIDEO_DETAILS_MARKER.length());
-        if (start < 0) {
-            return null;
-        }
-        final int end = jsonObjectEnd(page, start);
-        if (end < 0) {
-            return null;
-        }
+    /** 完成した videoDetails オブジェクトを解釈する。不採用・壊れた形なら EMPTY を返す。 */
+    private static Result parseVideoDetails(String objectJson, String expectedVideoId) {
         try {
-            final JsonBrowser details = JsonBrowser.parse(page.substring(start, end + 1));
+            final JsonBrowser details = JsonBrowser.parse(objectJson);
             final String videoId = details.get("videoId").textOrDefault("");
             if (!expectedVideoId.equals(videoId)) {
                 return Result.EMPTY;
@@ -155,34 +193,6 @@ final class YoutubeWatchPage {
         } catch (final Throwable ignored) {
             return Result.EMPTY;
         }
-    }
-
-    /** JSON文字列内のbraceを数えない、最初のobjectの終端検出。 */
-    private static int jsonObjectEnd(CharSequence text, int start) {
-        int depth = 0;
-        boolean quoted = false;
-        boolean escaped = false;
-        for (int index = start; index < text.length(); index++) {
-            final char current = text.charAt(index);
-            if (quoted) {
-                if (escaped) {
-                    escaped = false;
-                } else if (current == '\\') {
-                    escaped = true;
-                } else if (current == '"') {
-                    quoted = false;
-                }
-                continue;
-            }
-            if (current == '"') {
-                quoted = true;
-            } else if (current == '{') {
-                depth++;
-            } else if (current == '}' && --depth == 0) {
-                return index;
-            }
-        }
-        return -1;
     }
 
     private static String bounded(String value, int maximumLength) {

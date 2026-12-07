@@ -140,5 +140,9 @@ final class DirectPcmSource implements IAudioSource {
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        if (producer.isAlive()) {
+            LOGGER.warn("The decode producer thread ({}) did not stop within 1000ms; "
+                    + "leaving it behind with its decoder resources", producer.getName());
+        }
     }
 }

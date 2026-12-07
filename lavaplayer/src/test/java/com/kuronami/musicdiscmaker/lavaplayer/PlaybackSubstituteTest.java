@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
@@ -158,6 +159,38 @@ class PlaybackSubstituteTest {
 
         // 2 回目は覚えている代替先を直接開く。検索も元の URL も試さない。
         assertEquals(List.of(WATCH, WATCH_SEARCH, ALTERNATE, ALTERNATE), sources.requests);
+    }
+
+    @Test
+    void aFailedAlternateSourceIsNotRemembered() {
+        final AtomicInteger alternateAttempts = new AtomicInteger();
+        final FakeSource sources = new FakeSource(identifier -> {
+            if (identifier.equals(WATCH)) {
+                return refused();
+            }
+            if (identifier.startsWith("scsearch:")) {
+                return track("Rick Astley - Never Gonna Give You Up (Official Video)", "Rick Astley",
+                        213_000L, ALTERNATE);
+            }
+            if (identifier.equals(ALTERNATE)) {
+                if (alternateAttempts.getAndIncrement() == 0) {
+                    throw new FriendlyException("alternate unavailable",
+                            FriendlyException.Severity.COMMON, null);
+                }
+                return track("Never Gonna Give You Up", "Rick Astley", 213_000L, ALTERNATE);
+            }
+            return AudioReference.NO_TRACK;
+        });
+        final MusicLoaderImpl loader = loader(sources);
+
+        // 検索で見つけた代替先自体が開けない。記録に残してはいけない (LP-01)。
+        assertFalse(loader.openStreamDetailed(WATCH, 0L, HINT).isOk());
+
+        // 次は元の URL から試し直し、検索の先を開く。覚えた代替先の直開きではない。
+        assertTrue(loader.openStreamDetailed(WATCH, 0L, HINT).isOk(),
+                "2 回目に代替先が開けていない");
+        assertEquals(List.of(WATCH, WATCH_SEARCH, ALTERNATE, WATCH, WATCH_SEARCH, ALTERNATE),
+                sources.requests);
     }
 
     @Test

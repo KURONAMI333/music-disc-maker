@@ -7,6 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 「YouTube で鳴らせなかった曲」と「別のソースで見つかった候補」が<b>同じ録音か</b>を判定する。
@@ -100,6 +101,9 @@ public final class TrackMatch {
      * そこに置いた。
      */
     private static final long DURATION_TIE_MS = 15_000L;
+
+    /** {@link #wordList} の語の区切り。呼び出しのたびにコンパイルしない。 */
+    private static final Pattern WORD_SPLIT = Pattern.compile("[^\\p{IsAlphabetic}\\p{IsDigit}]+");
 
     private TrackMatch() {
     }
@@ -500,7 +504,7 @@ public final class TrackMatch {
         if (text == null) {
             return result;
         }
-        for (final String token : fold(text).split("[^\\p{IsAlphabetic}\\p{IsDigit}]+")) {
+        for (final String token : WORD_SPLIT.split(fold(text))) {
             if (!token.isEmpty() && !IGNORED_WORDS.contains(token)) {
                 result.add(token);
             }

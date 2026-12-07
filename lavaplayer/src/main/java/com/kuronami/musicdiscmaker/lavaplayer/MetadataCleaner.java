@@ -270,13 +270,54 @@ public final class MetadataCleaner {
             "(?i)\\d+(?:st|nd|rd|th)\\s+(?:single|album)|(?<![A-Za-z0-9])(?:single|album)(?![A-Za-z0-9])"
             + "|\\d+(?:st|nd|rd|th)?\\s*(?:オリジナル)?(?:フル|ミニ)?(?:アルバム|シングル)");
 
+    // ---- メソッド内で都度コンパイルしていたパターンの寄せ集め (文字列と挙動は従来どおり) ----
+    private static final Pattern UNICODE_SPACES = Pattern.compile("[\\u00A0\\u2000-\\u200B\\u202F\\u205F]");
+    private static final Pattern CUT_SPLIT = Pattern.compile(String.valueOf(CUT));
+    private static final Pattern CUT_RUN = Pattern.compile("\\s*" + CUT + "(?:\\s*" + CUT + ")*\\s*");
+    private static final Pattern TIDY_EDGE = Pattern.compile("^[\\s" + CUT + "]+|[\\s" + CUT + "｜|\\-–—]+$");
+    private static final Pattern LINE_BREAKS = Pattern.compile("\\R");
+    private static final Pattern AFTER_QUOTE_START = Pattern.compile("^\\s*[「『｢].*");
+    private static final Pattern QUOTE_START = Pattern.compile("^[「『｢].*");
+    private static final Pattern QUOTE_CHARS = Pattern.compile("[「『｢」』｣]");
+    private static final Pattern WORK_KIND_BEFORE_QUOTE =
+            Pattern.compile("(?:" + WORK_KINDS + ")\\s*(?=[「『｢])");
+    private static final Pattern CROSS_ONLY = Pattern.compile("^\\s*[×xX]\\s*$");
+    private static final Pattern CROSS_PREFIX = Pattern.compile("^\\s*[×xX]\\s*(.*)$", Pattern.DOTALL);
+    private static final Pattern WORK_KIND_START = Pattern.compile("^(?:" + WORK_KINDS + ")");
+    private static final Pattern AFTER_SEGMENT_SPLIT = Pattern.compile("[｜|│／(（【「『｢\"“" + CUT + "]");
+    private static final Pattern VIDEO_WORD_PREFIX = Pattern.compile("^\\s*(?:映像|ムービー|movie)");
+    private static final Pattern EPISODE_LIKE = Pattern.compile(
+            "^(?:第\\S{1,4}(?:期|クール|話)|(?i:season)\\s*\\d*|.*[「『」』｢｣].*)$");
+    private static final Pattern WORK_KIND_END = Pattern.compile(".*(?:" + WORK_KINDS + ")\\s*$");
+    private static final Pattern LEADING_PAREN = Pattern.compile("^\\s*[(（]([^)）]+)[)）]");
+    private static final Pattern ARTIST_CHUNK_SPLIT = Pattern.compile("\\s*[｜|│/／【\\[(（" + CUT + "]\\s*");
+    private static final Pattern FULL_START = Pattern.compile("(?i)^(?:フル|full).*");
+    private static final Pattern SINGER_PREFIX =
+            Pattern.compile("^(?:歌|歌唱|唄|Vo\\.?)\\s*[:：]\\s*|^(?i:by)\\s+");
+    private static final Pattern FEATURING_TAIL_ARTIST =
+            Pattern.compile("(?i)\\s*(?<![A-Za-z])(?:feat|ft|featuring)\\.?\\s.*$");
+    private static final Pattern FEATURING_START = Pattern.compile("(?i)^(?:feat|ft|featuring)\\b.*");
+    private static final Pattern FROM_START =
+            Pattern.compile("(?i)^(?:from|at|on|live|ver)(?![A-Za-z0-9]).*");
+    private static final Pattern VERSION_SEGMENT_SPLIT = Pattern.compile("[｜|│／【" + CUT + "]");
+    private static final Pattern LEADING_BRACKET = Pattern.compile("^[(（\\[［]([^)）\\]］]*)[)）\\]］]");
+    private static final Pattern FEATURING_DOT_START =
+            Pattern.compile("(?i)^(?:feat|ft|featuring)\\.?\\s.*");
+    private static final Pattern SLASH_SPACES = Pattern.compile("\\s*[/／]\\s*");
+    private static final Pattern SLASH_CREDIT_SPLIT = Pattern.compile("\\s+/\\s*|\\s*/\\s+|\\s*／\\s*");
+    private static final Pattern SLASH_TAIL = Pattern.compile("\\s*[/／]\\s*$");
+    private static final Pattern FEATURING_TAIL_SAMENAME =
+            Pattern.compile("(?i)\\s*(?<![A-Za-z])(?:feat|ft|featuring)(?:\\.\\s*|\\s+).*$");
+    private static final Pattern DISPLAY_EDGE =
+            Pattern.compile("^[\\s｜|/／:：\\-–—]+|[\\s｜|/／:：\\-–—]+$");
+
     private static String bounded(String text) {
         return text.length() <= MAX_DISPLAY_INPUT ? text : text.substring(0, MAX_DISPLAY_INPUT);
     }
 
     /** NBSP 等を普通の空白にそろえる (実タイトルの区切りに NBSP が出る・2026-10-09 採取)。 */
     private static String spaces(String text) {
-        return text.replaceAll("[\\u00A0\\u2000-\\u200B\\u202F\\u205F]", " ");
+        return UNICODE_SPACES.matcher(text).replaceAll(" ");
     }
 
     /** 投稿者名の表示: 【にじさんじ】のような所属の見出しを落とす。 */
@@ -332,14 +373,14 @@ public final class MetadataCleaner {
     /** 区切りだけが残った端を整える。 */
     private static String tidy(String t) {
         t = MULTISPACE.matcher(t.replace('\u3000', ' ')).replaceAll(" ");
-        t = t.replaceAll("\\s*\uE000(?:\\s*\uE000)*\\s*", " " + CUT + " ");
-        t = t.replaceAll("^[\\s\uE000]+|[\\s\uE000｜|\\-–—]+$", "");
+        t = CUT_RUN.matcher(t).replaceAll(" " + CUT + " ");
+        t = TIDY_EDGE.matcher(t).replaceAll("");
         return t.strip();
     }
 
     /** 見出しの跡で区切られた、最初の空でない部分。 */
     private static String firstPart(String title) {
-        for (final String part : title.split(String.valueOf(CUT))) {
+        for (final String part : CUT_SPLIT.split(title)) {
             if (!part.isBlank()) {
                 return part.strip();
             }
@@ -380,7 +421,7 @@ public final class MetadataCleaner {
                 anyWork = true;
                 continue;
             }
-            if (after.matches("^\\s*[「『｢].*")) {
+            if (AFTER_QUOTE_START.matcher(after).matches()) {
                 // 『歌手』「曲」: 続けて引用が来る時、前の引用は歌手名。
                 quotedArtist = content;
                 continue;
@@ -406,8 +447,8 @@ public final class MetadataCleaner {
             return new String[] {songTitle + versionSuffix(after), artist};
         }
         if (anyWork) {
-            String t = title.replaceAll("(?:" + WORK_KINDS + ")\\s*(?=[「『｢])", "");
-            t = t.replaceAll("[「『｢」』｣]", " ");
+            String t = WORK_KIND_BEFORE_QUOTE.matcher(title).replaceAll("");
+            t = QUOTE_CHARS.matcher(t).replaceAll(" ");
             // 3 つ目の要素は「題に曲名が無かった」印。
             return new String[] {firstPart(tidy(t)), author, ""};
         }
@@ -431,7 +472,7 @@ public final class MetadataCleaner {
         if (description == null || description.isBlank()) {
             return null;
         }
-        final String[] lines = spaces(description).split("\\R");
+        final String[] lines = LINE_BREAKS.split(spaces(description));
         final int limit = Math.min(lines.length, DESCRIPTION_LINES);
         for (int i = 0; i < limit; i++) {
             if (lines[i].length() > 120 || !ROLE.matcher(lines[i]).find()) {
@@ -481,16 +522,16 @@ public final class MetadataCleaner {
             // 主題歌「曲」・EDテーマ「曲」
             return false;
         }
-        if (index > 0 && before.matches("^\\s*[×xX]\\s*$")) {
+        if (index > 0 && CROSS_ONLY.matcher(before).matches()) {
             // 歌手「曲」×「作品」の後ろ側
             return true;
         }
-        final Matcher cross = Pattern.compile("^\\s*[×xX]\\s*(.*)$", Pattern.DOTALL).matcher(after);
+        final Matcher cross = CROSS_PREFIX.matcher(after);
         if (cross.find()) {
             final String rest = cross.group(1).strip();
             // 「曲」×ドラマ『作品』・歌手「曲」×「作品」は曲側、「作品」× 歌手「曲」は作品側。
-            return !(rest.isEmpty() || rest.matches("^[「『｢].*")
-                    || Pattern.compile("^(?:" + WORK_KINDS + ")").matcher(rest).find());
+            return !(rest.isEmpty() || QUOTE_START.matcher(rest).matches()
+                    || WORK_KIND_START.matcher(rest).find());
         }
         if (!artistBefore(before).isEmpty()) {
             // 歌手「曲」主題歌スペシャルムービー: 前に歌手名があれば曲名。
@@ -499,7 +540,7 @@ public final class MetadataCleaner {
         if (WORK_ROLE_AFTER.matcher(after).find()) {
             return true;
         }
-        final String segment = after.split("[｜|│／(（【「『｢\"“\uE000]", 2)[0];
+        final String segment = AFTER_SEGMENT_SPLIT.split(after, 2)[0];
         return ROLE.matcher(segment).find();
     }
 
@@ -531,17 +572,17 @@ public final class MetadataCleaner {
             }
             candidate = RELEASE_LABEL.matcher(candidate).replaceAll("");
             candidate = cutMediaTail(candidate.strip());
-            candidate = ARTIST_EDGE.matcher(candidate.replaceAll("^\\s*(?:映像|ムービー|movie)", "")).replaceAll("").strip();
+            candidate = ARTIST_EDGE.matcher(VIDEO_WORD_PREFIX.matcher(candidate).replaceAll("")).replaceAll("").strip();
             if (!candidate.isEmpty() && candidate.length() <= 40 && !MEDIA_ONLY.matcher(candidate).matches()
                     && !WORK_KIND_BEFORE.matcher(candidate).find()
-                    && !candidate.matches("^(?:第\\S{1,4}(?:期|クール|話)|(?i:season)\\s*\\d*|.*[「『」』｢｣].*)$")) {
+                    && !EPISODE_LIKE.matcher(candidate).matches()) {
                 return candidate;
             }
             if (tieEnd >= 0 && !candidate.isEmpty()) {
                 return "";
             }
             rest = ARTIST_EDGE.matcher(rest.substring(0, Math.max(0, cut - 1))).replaceAll("");
-            if (rest.matches(".*(?:" + WORK_KINDS + ")\\s*$") || rest.endsWith("』") || rest.endsWith("」")) {
+            if (WORK_KIND_END.matcher(rest).matches() || rest.endsWith("』") || rest.endsWith("」")) {
                 return "";
             }
         }
@@ -550,13 +591,13 @@ public final class MetadataCleaner {
 
     /** 曲名の引用の直後のアーティスト: 括弧の中身か、次の区切りまでの短い語句。 */
     private static String artistAfter(String after) {
-        final Matcher paren = Pattern.compile("^\\s*[(（]([^)）]+)[)）]").matcher(after);
+        final Matcher paren = LEADING_PAREN.matcher(after);
         if (paren.find()) {
             return artistCandidate(paren.group(1));
         }
         // 「曲」フルver. / 歌手 のように、最初の区切りまでが版や動画の種類なら次へ進む (3 つまで)。
-        final String[] chunks = ARTIST_EDGE.matcher(cutMediaTail(after.strip())).replaceAll("")
-                .split("\\s*[｜|│/／【\\[(（\uE000]\\s*");
+        final String[] chunks = ARTIST_CHUNK_SPLIT.split(
+                ARTIST_EDGE.matcher(cutMediaTail(after.strip())).replaceAll(""));
         for (int i = 0; i < Math.min(3, chunks.length); i++) {
             final String chunk = chunks[i].strip();
             final String found = artistCandidate(chunk);
@@ -564,7 +605,7 @@ public final class MetadataCleaner {
                 return found;
             }
             if (!chunk.isEmpty() && !MEDIA_ONLY.matcher(chunk).matches() && !hasVersionMarker(chunk)
-                    && !chunk.matches("(?i)^(?:フル|full).*")) {
+                    && !FULL_START.matcher(chunk).matches()) {
                 return "";
             }
         }
@@ -573,11 +614,11 @@ public final class MetadataCleaner {
 
     private static String artistCandidate(String raw) {
         String a = ARTIST_EDGE.matcher(cutMediaTail(raw.strip())).replaceAll("").strip();
-        a = a.replaceAll("^(?:歌|歌唱|唄|Vo\\.?)\\s*[:：]\\s*|^(?i:by)\\s+", "");
-        final String withoutFeature = a.replaceAll("(?i)\\s*(?<![A-Za-z])(?:feat|ft|featuring)\\.?\\s.*$", "");
+        a = SINGER_PREFIX.matcher(a).replaceAll("");
+        final String withoutFeature = FEATURING_TAIL_ARTIST.matcher(a).replaceAll("");
         if (a.isEmpty() || a.length() > 40 || TIE_IN.matcher(a).find() || MEDIA_ONLY.matcher(a).matches()
-                || hasVersionMarker(withoutFeature) || a.matches("(?i)^(?:feat|ft|featuring)\\b.*")
-                || a.matches("(?i)^(?:from|at|on|live|ver)(?![A-Za-z0-9]).*") || a.startsWith("📍") || a.startsWith("@")) {
+                || hasVersionMarker(withoutFeature) || FEATURING_START.matcher(a).matches()
+                || FROM_START.matcher(a).matches() || a.startsWith("📍") || a.startsWith("@")) {
             return "";
         }
         return a;
@@ -589,7 +630,7 @@ public final class MetadataCleaner {
      * 歌手名が大半。
      */
     private static String versionSuffix(String after) {
-        String s = after.split("[｜|│／【\uE000]", 2)[0];
+        String s = VERSION_SEGMENT_SPLIT.split(after, 2)[0];
         final Matcher bracket = ANY_BRACKET.matcher(s);
         final StringBuilder kept = new StringBuilder();
         while (bracket.find()) {
@@ -603,9 +644,9 @@ public final class MetadataCleaner {
         if (s.isEmpty() || MEDIA_TAIL.matcher(s).replaceAll("").isBlank()) {
             return "";
         }
-        final Matcher lead = Pattern.compile("^[(（\\[［]([^)）\\]］]*)[)）\\]］]").matcher(s);
+        final Matcher lead = LEADING_BRACKET.matcher(s);
         final boolean versionBracket = lead.find() && hasVersionMarker(lead.group(1));
-        final boolean feature = s.matches("(?i)^(?:feat|ft|featuring)\\.?\\s.*");
+        final boolean feature = FEATURING_DOT_START.matcher(s).matches();
         return versionBracket || feature ? " " + s : "";
     }
 
@@ -620,16 +661,16 @@ public final class MetadataCleaner {
     private static String[] slashCredit(String title, String author, boolean cover) {
         if (cover) {
             // 歌ってみたは「曲/原曲の歌手」を空白無しでも書く。
-            final String first = title.split("\\s*[/／]\\s*", 2)[0].strip();
+            final String first = SLASH_SPACES.split(title, 2)[0].strip();
             return first.isEmpty() || first.length() == title.length() ? null : new String[] {first, author};
         }
         // 空白の無い / は曲名の一部 ("relax/study"・"24/7"・"W/X/Y") なので区切りにしない。
-        final String[] parts = title.split("\\s+/\\s*|\\s*/\\s+|\\s*／\\s*");
+        final String[] parts = SLASH_CREDIT_SPLIT.split(title);
         if (parts.length < 2 || parts[0].isBlank() || parts[parts.length - 1].isBlank()) {
             return null;
         }
-        final String head = title.substring(0, title.length() - parts[parts.length - 1].length())
-                .replaceAll("\\s*[/／]\\s*$", "").strip();
+        final String head = SLASH_TAIL.matcher(
+                title.substring(0, title.length() - parts[parts.length - 1].length())).replaceAll("").strip();
         final String tail = parts[parts.length - 1].strip();
         if (sameName(tail, author)) {
             return new String[] {head, tail};
@@ -646,7 +687,7 @@ public final class MetadataCleaner {
      * ({@code lofi hip hop radio} と {@code Lofi Girl})。
      */
     private static boolean sameName(String name, String author) {
-        final String bare = name.replaceAll("(?i)\\s*(?<![A-Za-z])(?:feat|ft|featuring)(?:\\.\\s*|\\s+).*$", "");
+        final String bare = FEATURING_TAIL_SAMENAME.matcher(name).replaceAll("");
         final List<String> words = TrackMatch.wordList(bare);
         if (words.isEmpty()) {
             return false;
@@ -661,7 +702,7 @@ public final class MetadataCleaner {
 
     /** 曲名の末尾の「/ 投稿者名」({@code カフェ・オ・レ / THE FIRST TAKE}) を落とす。 */
     private static String stripUploaderTail(String text, String author) {
-        final Matcher slash = Pattern.compile("\\s+/\\s*|\\s*/\\s+|\\s*／\\s*").matcher(text);
+        final Matcher slash = SLASH_CREDIT_SPLIT.matcher(text);
         int start = -1;
         int end = -1;
         while (slash.find()) {
@@ -678,12 +719,12 @@ public final class MetadataCleaner {
     private static String coverSong(String title) {
         final Matcher separator = SEPARATOR.matcher(title);
         final String head = separator.find() ? title.substring(0, separator.start()) : title;
-        return head.split("\\s*[/／]\\s*", 2)[0].strip();
+        return SLASH_SPACES.split(head, 2)[0].strip();
     }
 
     private static String trimArtist(String artist) {
         final String raw = artist == null ? "" : artist.strip();
-        final String t = ARTIST_EDGE.matcher(raw.replaceAll("[「」『』｢｣]", "")).replaceAll("").strip();
+        final String t = ARTIST_EDGE.matcher(QUOTE_CHARS.matcher(raw).replaceAll("")).replaceAll("").strip();
         return t.isEmpty() ? raw : t;
     }
 
@@ -691,7 +732,7 @@ public final class MetadataCleaner {
     private static String finishDisplay(String title) {
         String t = firstPart(tidy(title)).replace(String.valueOf(CUT), " ");
         t = cutMediaTail(t);
-        t = t.replaceAll("^[\\s｜|/／:：\\-–—]+|[\\s｜|/／:：\\-–—]+$", "").strip();
+        t = DISPLAY_EDGE.matcher(t).replaceAll("").strip();
         t = MULTISPACE.matcher(t).replaceAll(" ");
         return t.isEmpty() ? tidy(title).replace(String.valueOf(CUT), " ").strip() : t;
     }

@@ -100,7 +100,7 @@ tasks.named<Jar>("jar") {
     dependsOn(lavaImpl.tasks.named("assemble"))
     into("dependencies") {
         from(lavaImpl.layout.buildDirectory.dir("libs")) { include("*.jar.packed") }
-        from(lavaImpl.layout.buildDirectory.dir("dependencies")) { include("*.jar.packed") }
+        from(lavaImpl.layout.buildDirectory.dir("dependencies64")) { include("*.jar.packed") }
     }
 
     // 原本の convention plugin (multiloader-common.gradle) が jar に載せていた宣言。

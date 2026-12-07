@@ -27,6 +27,11 @@ final class MonoPcmConverter implements PcmConverter {
     private final int channels;
     private final PcmQueue queue;
     private final FloatPcmAudioFilter chain;
+    /**
+     * 48kHz・1-2ch の直結パス。float 往復を経ず short のまま LE byte 列へ書く
+     * (resampler も channel 数変換も入らない条件でのみ有効)。
+     */
+    private final boolean directShortPath;
     private float[][] samples = new float[0][];
     private boolean closed;
 
@@ -36,6 +41,7 @@ final class MonoPcmConverter implements PcmConverter {
         }
         this.channels = channels;
         this.queue = queue;
+        this.directShortPath = inputRate == MusicLoaderImpl.SAMPLE_RATE && channels <= 2;
         final ShortSink sink = new ShortSink(queue);
         FloatPcmAudioFilter tail = sink;
         if (channels > 2) {
@@ -55,6 +61,10 @@ final class MonoPcmConverter implements PcmConverter {
         if (frames <= 0) {
             return;
         }
+        if (directShortPath) {
+            acceptDirect(interleaved, frames);
+            return;
+        }
         if (samples.length != channels || samples[0].length < frames) {
             samples = new float[channels][Math.max(frames, 4096)];
         }
@@ -68,6 +78,35 @@ final class MonoPcmConverter implements PcmConverter {
         try {
             chain.process(samples, 0, frames);
         } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted while converting");
+        }
+    }
+
+    /**
+     * 48kHz・1-2ch の高速パス。1ch はそのまま、2ch は L/R 平均を LE 16bit で queue へ積む。
+     * 平均の丸めは float 経路 ({@code Math.round(value * 32768)}) と一致させるため
+     * {@code (l + r + 1) >> 1} (平均を半数切り上げ) を使う。
+     * queue が chunk を保持する間だけ中身が生きるため、出力配列は毎回確保する。
+     */
+    private void acceptDirect(short[] interleaved, int frames) throws IOException {
+        final byte[] out = new byte[frames * 2];
+        if (channels == 1) {
+            for (int i = 0; i < frames; i++) {
+                final int sample = interleaved[i];
+                out[i * 2] = (byte) sample;
+                out[i * 2 + 1] = (byte) (sample >> 8);
+            }
+        } else {
+            for (int i = 0; i < frames; i++) {
+                final int sample = (interleaved[i * 2] + interleaved[i * 2 + 1] + 1) >> 1;
+                out[i * 2] = (byte) sample;
+                out[i * 2 + 1] = (byte) (sample >> 8);
+            }
+        }
+        try {
+            queue.put(out);
+        } catch (final InterruptedIOException e) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted while converting");
         }

@@ -38,17 +38,21 @@ public class DependencyClassLoader extends URLClassLoader {
     }
 
     @Override
-    public Class<?> loadClass(String name) throws ClassNotFoundException {
-        try {
-            return super.loadClass(name);
-        } catch (final ClassNotFoundException ex) {
-            for (final String prefix : BRIDGE_PACKAGES) {
-                if (name.startsWith(prefix)) {
-                    return bridge.loadClass(name);
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        // 共有する package は URL 側より先に bridge へ渡す。URL 側を先に引くと、将来
+        // 推移依存が bridge 対象 (slf4j-api 等) を巻き込んだ瞬間に別コピーが読み込まれ、
+        // 同一性が壊れる。判定は package の境界 (末尾ドット) まで厳密に行う。
+        // 1 引数版だけを上書きすると子からの loadClass(name, false) がこの委譲を迂回するため2引数版に置く。
+        for (final String pkg : BRIDGE_PACKAGES) {
+            if (name.equals(pkg) || name.startsWith(pkg + ".")) {
+                final Class<?> loaded = bridge.loadClass(name);
+                if (resolve) {
+                    resolveClass(loaded);
                 }
+                return loaded;
             }
-            throw ex;
         }
+        return super.loadClass(name, resolve);
     }
 
     @Override

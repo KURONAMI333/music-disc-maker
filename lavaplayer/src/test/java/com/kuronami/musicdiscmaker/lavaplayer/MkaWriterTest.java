@@ -1,5 +1,6 @@
 package com.kuronami.musicdiscmaker.lavaplayer;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -83,6 +84,39 @@ class MkaWriterTest {
     void writerRejectsAnEmptyPacketList() {
         assertThrows(IllegalArgumentException.class,
                 () -> MkaWriter.document(List.of()));
+    }
+
+    @Test
+    void writeRejectsEmptyPacketsWithoutCreatingOrTruncatingTheFile() throws Exception {
+        final Path target = tempDir.resolve("empty.mka");
+        assertThrows(IllegalArgumentException.class, () -> MkaWriter.write(target, List.of()));
+        assertFalse(Files.exists(target));
+        assertThrows(IllegalArgumentException.class, () -> MkaWriter.write(target, null));
+        assertFalse(Files.exists(target));
+
+        final byte[] existing = {1, 2, 3};
+        Files.write(target, existing);
+        assertThrows(IllegalArgumentException.class, () -> MkaWriter.write(target, List.of()));
+        assertArrayEquals(existing, Files.readAllBytes(target));
+    }
+
+    @Test
+    void writtenFileMatchesDocumentBytesExactly() throws Exception {
+        // 30 秒を超える列で cluster が複数に分かれる形も含める (内容は読まないため擬似 packet でよい)。
+        final List<MkaWriter.OpusPacket> packets = new ArrayList<>();
+        long state = 0x2545F4914F6CDD1DL;
+        for (int i = 0; i < 1_601; i++) {
+            final byte[] data = new byte[20 + i % 37];
+            for (int j = 0; j < data.length; j++) {
+                state = state * 6364136223846793005L + 1442695040888963407L;
+                data[j] = (byte) (state >>> 56);
+            }
+            packets.add(new MkaWriter.OpusPacket(data, FRAME_NS));
+        }
+        final Path mka = tempDir.resolve("writer-bytes");
+        MkaWriter.write(mka, packets);
+
+        assertArrayEquals(MkaWriter.document(packets), Files.readAllBytes(mka));
     }
 
     @Test

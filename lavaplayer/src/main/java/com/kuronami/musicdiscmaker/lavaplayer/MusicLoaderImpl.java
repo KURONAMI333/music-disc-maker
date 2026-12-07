@@ -104,6 +104,12 @@ public class MusicLoaderImpl implements IMusicLoader {
     /** SoundCloud の単曲 URL か (再生時の代替ソース探しを出す相手)。 */
     private static final Pattern SC_HOST =
             Pattern.compile("(?i)^(?:https?://)?(?:www\\.|m\\.)?soundcloud\\.com/");
+    /** 正規化済み watch URL の形 ({@link #isNormalizedWatchUrl})。 */
+    private static final Pattern NORMALIZED_WATCH_URL =
+            Pattern.compile("https://www\\.youtube\\.com/watch\\?v=[A-Za-z0-9_-]{11}");
+    /** ログ 1 行化で空白にする文字 ({@link #logSafe})。 */
+    private static final Pattern LOG_UNSAFE_CHARS =
+            Pattern.compile("[\\p{Cntrl}\\u0085\\u2028\\u2029]");
 
     /**
      * lavaplayer の検索接頭辞。解決の一覧を先頭 1 曲しか使わない相手 ({@link #isLavaSearch})。
@@ -368,25 +374,41 @@ public class MusicLoaderImpl implements IMusicLoader {
 
     public MusicLoaderImpl() {
         this.apm = new DefaultAudioPlayerManager();
-        // 既定 registry は M3U/PLS 等のプレイリスト probe を含むため流用しない。
-        // 保存側は音声だけでシーク可能なコンテナ種別、入力側は decode できるコンテナ全体に分ける。
-        // (matroska probe は DocType を見ず動画入り MKV も通る点は SAVE_PROBES の javadoc 参照)
-        this.localFiles = new LocalAudioSourceManager(SAVE_REGISTRY);
-        this.localInputs = new LocalAudioSourceManager(INPUT_REGISTRY);
-        this.clockMs = System::currentTimeMillis;
-        this.pageFetcher = PageMeta::fetchPage;
-        this.lookupFetcher = PageMeta::fetchJson;
-        configureOutput(this.apm);
-        this.youtube = registerYoutube();
-        this.session = youtube == null ? YoutubeSession.NONE
-                : new YoutubeTokenSession(youtube, System::currentTimeMillis);
-        // 一覧から落とした曲を埋め直す時、この loader の検索 (substitute) を借りる。
-        // 自分で source manager を抱えると、検索がまたこの manager を通って再帰する。
-        register(() -> PreviewAwareSoundCloud.create(this));
-        register(BandcampAudioSourceManager::new);
-        register(VimeoAudioSourceManager::new);
-        register(TwitchStreamAudioSourceManager::new);
-        register(HttpAudioSourceManager::new);
+        try {
+            // 既定 registry は M3U/PLS 等のプレイリスト probe を含むため流用しない。
+            // 保存側は音声だけでシーク可能なコンテナ種別、入力側は decode できるコンテナ全体に分ける。
+            // (matroska probe は DocType を見ず動画入り MKV も通る点は SAVE_PROBES の javadoc 参照)
+            this.localFiles = new LocalAudioSourceManager(SAVE_REGISTRY);
+            this.localInputs = new LocalAudioSourceManager(INPUT_REGISTRY);
+            this.clockMs = System::currentTimeMillis;
+            this.pageFetcher = PageMeta::fetchPage;
+            this.lookupFetcher = PageMeta::fetchJson;
+            configureOutput(this.apm);
+            this.youtube = registerYoutube();
+            this.session = youtube == null ? YoutubeSession.NONE
+                    : new YoutubeTokenSession(youtube, System::currentTimeMillis);
+            // 一覧から落とした曲を埋め直す時、この loader の検索 (substitute) を借りる。
+            // 自分で source manager を抱えると、検索がまたこの manager を通って再帰する。
+            register(() -> PreviewAwareSoundCloud.create(this));
+            register(BandcampAudioSourceManager::new);
+            register(VimeoAudioSourceManager::new);
+            register(TwitchStreamAudioSourceManager::new);
+            register(HttpAudioSourceManager::new);
+        } catch (final Throwable failure) {
+            // 構築に失敗した apm を残すと、LoaderHolder の再構築のたびに新しい apm が積み上がる。
+            try {
+                this.apm.shutdown();
+            } catch (final Throwable shutdownFailure) {
+                failure.addSuppressed(shutdownFailure);
+            }
+            if (failure instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(failure);
+        }
     }
 
     /**
@@ -1524,8 +1546,7 @@ public class MusicLoaderImpl implements IMusicLoader {
     }
 
     private static boolean isNormalizedWatchUrl(String url) {
-        return url != null
-                && url.matches("https://www\\.youtube\\.com/watch\\?v=[A-Za-z0-9_-]{11}");
+        return url != null && NORMALIZED_WATCH_URL.matcher(url).matches();
     }
 
     record SourceMetadata(String displayTitle, String displayAuthor,
@@ -1541,7 +1562,7 @@ public class MusicLoaderImpl implements IMusicLoader {
      * 応答側がログの行構造を偽装できないようにする。
      */
     static String logSafe(String s) {
-        return safe(s).replaceAll("[\\p{Cntrl}\\u0085\\u2028\\u2029]", " ");
+        return LOG_UNSAFE_CHARS.matcher(safe(s)).replaceAll(" ");
     }
 
     @Override
@@ -1735,16 +1756,17 @@ public class MusicLoaderImpl implements IMusicLoader {
             return OpenStreamResult.failed(FailureReason.BLOCKED_URL,
                     "the alternate source is outside the allowed hosts");
         }
-        playbackSubstitutes.put(url, new RememberedSubstitute(substitute.uri(),
-                clockMs.getAsLong() + PLAYBACK_SUBSTITUTE_TTL_MS));
         try {
             final OpenStreamResult alternative = openPlayback(substitute.uri(), startMs);
+            // 覚えるのは開けた後だけ。失敗した先を残すと次回も同じ失敗を払い直すし、
+            // 未検証の代替先が他のスレッドから見える競合も生む。
+            playbackSubstitutes.put(url, new RememberedSubstitute(substitute.uri(),
+                    clockMs.getAsLong() + PLAYBACK_SUBSTITUTE_TTL_MS));
             LOGGER.info("Playing an alternate source for {} -> {}", url, substitute.uri());
             return alternative;
         } catch (final ResolveException ex) {
             LOGGER.warn("The alternate source found for playback also failed ({}) [{}] {}",
                     substitute.uri(), ex.reason(), ex.detail());
-            playbackSubstitutes.remove(url, substitute.uri());
             return OpenStreamResult.failed(ex.reason(), ex.detail());
         }
     }
@@ -1889,14 +1911,30 @@ public class MusicLoaderImpl implements IMusicLoader {
             }
         }
         final AudioPlayer player = apm.createPlayer();
-        // listener は playTrack より前に付ける。playTrack は再生を別スレッド
-        // (lava-daemon-pool-playback-*) へ投げ、そこで落ちた TrackExceptionEvent は
-        // その瞬間に居る listener へしか配られない (再送は無い)。後から付けると、
-        // 開始直後に落ちる失敗 = まさに今直している失敗が永久に見えないままになる。
-        final LavaAudioSource source = new LavaAudioSource(player);
-        player.addListener(source);
-        player.playTrack(track);
-        return source;
+        try {
+            // listener は playTrack より前に付ける。playTrack は再生を別スレッド
+            // (lava-daemon-pool-playback-*) へ投げ、そこで落ちた TrackExceptionEvent は
+            // その瞬間に居る listener へしか配られない (再送は無い)。後から付けると、
+            // 開始直後に落ちる失敗 = まさに今直している失敗が永久に見えないままになる。
+            final LavaAudioSource source = new LavaAudioSource(player);
+            player.addListener(source);
+            player.playTrack(track);
+            return source;
+        } catch (final Throwable failure) {
+            // 生成済み player を捨てる。返せなかった source からは close できないため。
+            try {
+                player.destroy();
+            } catch (final Throwable destroyFailure) {
+                failure.addSuppressed(destroyFailure);
+            }
+            if (failure instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(failure);
+        }
     }
 
     /**

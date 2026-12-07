@@ -1,9 +1,18 @@
 package com.kuronami.musicdiscmaker.lavaplayer;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
 
 import com.kuronami.musicdiscmaker.lavaplayer.api.FailureReason;
 import com.kuronami.musicdiscmaker.lavaplayer.api.ResolveException;
@@ -16,8 +25,8 @@ import com.sedmelluq.discord.lavaplayer.natives.mp3.Mp3Decoder;
  * 1152 samples/frame を使う。MPEG-1 mono と MPEG-2/2.5 では Xing を見落とし、特に
  * 576 samples/frame の音源は尺とseek位置がずれる。持込ファイルだけ実frameを走査し、
  * 公開メタ情報の尺と、既存seekerへ渡す補正済み時刻を求める。
- * 呼び出し元のstoreが1曲の最大byte数を制限している契約なので、frame索引作成中は全体を
- * memoryへ読む。任意サイズの一般ファイルを直接渡す用途には使わない。
+ * 走査は FileChannel の 8KB バッファで header だけを順に読み、ファイル全体は memory へ載せない。
+ * 索引は (path, size, lastModified, fileKey) キーで小容量キャッシュし、保存時と再生時の二重走査を避ける。
  */
 final class LocalMp3Index {
 
@@ -26,6 +35,35 @@ final class LocalMp3Index {
     private static final int XING_REQUIRED_FLAGS = 0x7;
     private static final long LAVA_SAMPLES_PER_FRAME = 1_152L;
     private static final int ID3V1_BYTES = 128;
+
+    /** キャッシュする索引の上限。保存時と再生時で同じ曲を二重走査しないための小容量 LRU。 */
+    private static final int MAX_CACHED_INDEXES = 16;
+
+    /** (path, size, lastModified, fileKey) ごとの索引。同じファイルが書き換われば stamp で外れる。 */
+    private record CacheKey(Path path, long size, FileTime lastModified, Object fileKey) {
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof CacheKey that)) return false;
+            return size == that.size
+                    && Objects.equals(path, that.path)
+                    && Objects.equals(lastModified, that.lastModified)
+                    && Objects.equals(fileKey, that.fileKey);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(path, size, lastModified, fileKey);
+        }
+    }
+
+    private static final Map<CacheKey, LocalMp3Index> INDEX_CACHE =
+            new LinkedHashMap<CacheKey, LocalMp3Index>(MAX_CACHED_INDEXES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<CacheKey, LocalMp3Index> eldest) {
+                    return size() > MAX_CACHED_INDEXES;
+                }
+            };
 
     private final long[] offsets;
     private final int audioStartIndex;
@@ -56,68 +94,124 @@ final class LocalMp3Index {
     }
 
     static LocalMp3Index read(Path file) {
-        final byte[] bytes;
+        final Path normalized = file.toAbsolutePath().normalize();
+        final CacheKey key;
         try {
-            bytes = Files.readAllBytes(file);
+            key = cacheKey(normalized, Files.readAttributes(normalized, BasicFileAttributes.class));
         } catch (final IOException ex) {
             throw new ResolveException(FailureReason.UNKNOWN,
                     "could not inspect the local MP3 frames");
         }
-        final int first = firstFrame(bytes);
-        if (first < 0) {
-            throw new ResolveException(FailureReason.UNKNOWN,
-                    "the local file does not contain MP3 frames");
-        }
-
-        long[] offsets = new long[256];
-        int count = 0;
-        int cursor = first;
-        int sampleRate = -1;
-        int channelCount = -1;
-        long samplesPerFrame = -1L;
-        while (cursor + HEADER_BYTES <= bytes.length && isFrameHeader(bytes, cursor)) {
-            final int frameSize = Mp3Decoder.getFrameSize(bytes, cursor);
-            final int frameRate = Mp3Decoder.getFrameSampleRate(bytes, cursor);
-            final int frameChannels = Mp3Decoder.getFrameChannelCount(bytes, cursor);
-            final long frameSamples = Mp3Decoder.getSamplesPerFrame(bytes, cursor);
-            if (frameSize <= HEADER_BYTES || cursor + frameSize > bytes.length
-                    || frameRate <= 0 || frameChannels <= 0 || frameSamples <= 0L) {
-                break;
+        synchronized (INDEX_CACHE) {
+            final LocalMp3Index cached = INDEX_CACHE.get(key);
+            if (cached != null) {
+                return cached;
             }
-            if (sampleRate < 0) {
-                sampleRate = frameRate;
-                channelCount = frameChannels;
-                samplesPerFrame = frameSamples;
-            } else if (sampleRate != frameRate || channelCount != frameChannels
-                    || samplesPerFrame != frameSamples) {
+        }
+        final LocalMp3Index parsed = parse(normalized);
+        // parse 中にファイルが入れ替わっていれば、その索引を古い stamp でキャッシュしない。
+        try {
+            if (cacheKey(normalized, Files.readAttributes(normalized, BasicFileAttributes.class)).equals(key)) {
+                synchronized (INDEX_CACHE) {
+                    INDEX_CACHE.put(key, parsed);
+                }
+            }
+        } catch (final IOException ignored) {
+            // 再検証できない場合はキャッシュせず、今回の索引だけ返す。
+        }
+        return parsed;
+    }
+
+    private static CacheKey cacheKey(Path normalized, BasicFileAttributes attrs) {
+        return new CacheKey(normalized, attrs.size(), attrs.lastModifiedTime(), attrs.fileKey());
+    }
+
+    private static LocalMp3Index parse(Path file) {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+            final long actualSize = channel.size();
+            if (actualSize > Integer.MAX_VALUE) {
                 throw new ResolveException(FailureReason.UNKNOWN,
-                        "the local MP3 changes format between frames");
+                        "could not inspect the local MP3 frames");
             }
-            if (count == offsets.length) {
-                offsets = Arrays.copyOf(offsets, offsets.length * 2);
+            final int length = (int) actualSize;
+            final int first = firstFrame(channel, length);
+            if (first < 0) {
+                throw new ResolveException(FailureReason.UNKNOWN,
+                        "the local file does not contain MP3 frames");
             }
-            offsets[count++] = cursor;
-            cursor += frameSize;
-        }
-        if (count == 0) {
-            throw new ResolveException(FailureReason.UNKNOWN,
-                    "the local file does not contain complete MP3 frames");
-        }
-        if (!isSupportedTrailer(bytes, cursor)) {
-            throw new ResolveException(FailureReason.UNKNOWN,
-                    "the local MP3 is truncated or has unsupported trailing data");
-        }
 
-        final Gapless gapless = gapless(bytes, first, samplesPerFrame * Math.max(0L, count - 1L));
-        final int audioStartIndex = gapless.metadataFrame() ? 1 : 0;
-        if (count <= audioStartIndex) {
+            long[] offsets = new long[256];
+            int count = 0;
+            int cursor = first;
+            int sampleRate = -1;
+            int channelCount = -1;
+            long samplesPerFrame = -1L;
+            final byte[] header = new byte[HEADER_BYTES];
+            final HeaderReader headers = new HeaderReader(channel);
+            while (cursor + HEADER_BYTES <= length) {
+                if (!headers.readHeader(cursor, header)) {
+                    break;
+                }
+                if (!isFrameHeader(header, 0)) {
+                    break;
+                }
+                final int frameSize = Mp3Decoder.getFrameSize(header, 0);
+                final int frameRate = Mp3Decoder.getFrameSampleRate(header, 0);
+                final int frameChannels = Mp3Decoder.getFrameChannelCount(header, 0);
+                final long frameSamples = Mp3Decoder.getSamplesPerFrame(header, 0);
+                if (frameSize <= HEADER_BYTES || cursor + frameSize > length
+                        || frameRate <= 0 || frameChannels <= 0 || frameSamples <= 0L) {
+                    break;
+                }
+                if (sampleRate < 0) {
+                    sampleRate = frameRate;
+                    channelCount = frameChannels;
+                    samplesPerFrame = frameSamples;
+                } else if (sampleRate != frameRate || channelCount != frameChannels
+                        || samplesPerFrame != frameSamples) {
+                    throw new ResolveException(FailureReason.UNKNOWN,
+                            "the local MP3 changes format between frames");
+                }
+                if (count == offsets.length) {
+                    offsets = Arrays.copyOf(offsets, offsets.length * 2);
+                }
+                offsets[count++] = cursor;
+                cursor += frameSize;
+            }
+            if (count == 0) {
+                throw new ResolveException(FailureReason.UNKNOWN,
+                        "the local file does not contain complete MP3 frames");
+            }
+            if (!isSupportedTrailer(channel, length, cursor)) {
+                throw new ResolveException(FailureReason.UNKNOWN,
+                        "the local MP3 is truncated or has unsupported trailing data");
+            }
+
+            // 最初の frame だけを丸ごと読む (Xing / LAME tag の元の位置はその中にある)。
+            // Mp3Decoder の各種計算は header 4 byte だけを見るため、平均 frame size も header で足りる。
+            final byte[] firstHeader = new byte[HEADER_BYTES];
+            if (readAt(channel, first, firstHeader, 0, HEADER_BYTES) < HEADER_BYTES) {
+                throw new EOFException("truncated first MP3 frame");
+            }
+            final int firstFrameSize = Mp3Decoder.getFrameSize(firstHeader, 0);
+            final byte[] firstFrame = new byte[firstFrameSize];
+            if (readAt(channel, first, firstFrame, 0, firstFrameSize) < firstFrameSize) {
+                throw new EOFException("truncated first MP3 frame");
+            }
+            final Gapless gapless = gapless(firstFrame, samplesPerFrame * Math.max(0L, count - 1L));
+            final int audioStartIndex = gapless.metadataFrame() ? 1 : 0;
+            if (count <= audioStartIndex) {
+                throw new ResolveException(FailureReason.UNKNOWN,
+                        "the local MP3 does not contain an audio frame");
+            }
+            return new LocalMp3Index(Arrays.copyOf(offsets, count), audioStartIndex,
+                    sampleRate, samplesPerFrame,
+                    gapless.delay(), gapless.padding(),
+                    Mp3Decoder.getAverageFrameSize(firstHeader, 0), gapless.lavaRecognizesXing());
+        } catch (final IOException ex) {
             throw new ResolveException(FailureReason.UNKNOWN,
-                    "the local MP3 does not contain an audio frame");
+                    "could not inspect the local MP3 frames");
         }
-        return new LocalMp3Index(Arrays.copyOf(offsets, count), audioStartIndex,
-                sampleRate, samplesPerFrame,
-                gapless.delay(), gapless.padding(),
-                Mp3Decoder.getAverageFrameSize(bytes, first), gapless.lavaRecognizesXing());
     }
 
     long durationMs() {
@@ -161,15 +255,27 @@ final class LocalMp3Index {
         return Math.min(lavaFrameMs + withinMs, nextLavaFrameMs - 1L);
     }
 
-    private static int firstFrame(byte[] bytes) {
-        int cursor = skipId3v2(bytes);
-        final int end = Math.min(bytes.length - HEADER_BYTES, cursor + MAX_FRAME_SYNC_SCAN);
+    private static int firstFrame(FileChannel channel, int length) throws IOException {
+        int cursor = skipId3v2(channel, length);
+        int end = (int) Math.min((long) length - HEADER_BYTES, (long) cursor + MAX_FRAME_SYNC_SCAN);
+        if (end < cursor) {
+            return -1;
+        }
+        final int windowStart = cursor;
+        final int windowLength = (int) (Math.min((long) length,
+                (long) cursor + MAX_FRAME_SYNC_SCAN + HEADER_BYTES) - windowStart);
+        final byte[] window = new byte[windowLength];
+        final int windowRead = readAt(channel, windowStart, window, 0, windowLength);
+        if (windowRead < windowLength) {
+            end = Math.min(end, windowStart + windowRead - HEADER_BYTES);
+        }
         for (; cursor <= end; cursor++) {
-            if (!isFrameHeader(bytes, cursor)) {
+            final int offset = cursor - windowStart;
+            if (!isFrameHeader(window, offset)) {
                 continue;
             }
-            final int frameSize = Mp3Decoder.getFrameSize(bytes, cursor);
-            if (frameSize > HEADER_BYTES && cursor + frameSize <= bytes.length) {
+            final int frameSize = Mp3Decoder.getFrameSize(window, offset);
+            if (frameSize > HEADER_BYTES && cursor + frameSize <= length) {
                 return cursor;
             }
         }
@@ -183,26 +289,30 @@ final class LocalMp3Index {
                 && Mp3Decoder.isValidFrame(bytes, offset);
     }
 
-    private static int skipId3v2(byte[] bytes) {
+    private static int skipId3v2(FileChannel channel, int length) throws IOException {
         int cursor = 0;
-        for (int tags = 0; tags < 3 && cursor + 10 <= bytes.length; tags++) {
-            if (bytes[cursor] != 'I' || bytes[cursor + 1] != 'D' || bytes[cursor + 2] != '3') {
+        final byte[] header = new byte[10];
+        for (int tags = 0; tags < 3 && cursor + 10 <= length; tags++) {
+            if (readAt(channel, cursor, header, 0, header.length) < header.length) {
                 break;
             }
-            if ((bytes[cursor + 3] & 0xff) == 0xff || (bytes[cursor + 4] & 0xff) == 0xff
-                    || (bytes[cursor + 6] & 0x80) != 0 || (bytes[cursor + 7] & 0x80) != 0
-                    || (bytes[cursor + 8] & 0x80) != 0 || (bytes[cursor + 9] & 0x80) != 0) {
+            if (header[0] != 'I' || header[1] != 'D' || header[2] != '3') {
+                break;
+            }
+            if ((header[3] & 0xff) == 0xff || (header[4] & 0xff) == 0xff
+                    || (header[6] & 0x80) != 0 || (header[7] & 0x80) != 0
+                    || (header[8] & 0x80) != 0 || (header[9] & 0x80) != 0) {
                 throw new ResolveException(FailureReason.UNKNOWN,
                         "the local MP3 has a malformed ID3 header");
             }
-            final int size = ((bytes[cursor + 6] & 0x7f) << 21)
-                    | ((bytes[cursor + 7] & 0x7f) << 14)
-                    | ((bytes[cursor + 8] & 0x7f) << 7)
-                    | (bytes[cursor + 9] & 0x7f);
-            final boolean footer = (bytes[cursor + 5] & 0x10) != 0;
+            final int size = ((header[6] & 0x7f) << 21)
+                    | ((header[7] & 0x7f) << 14)
+                    | ((header[8] & 0x7f) << 7)
+                    | (header[9] & 0x7f);
+            final boolean footer = (header[5] & 0x10) != 0;
             final long next = (long) cursor + 10L + size + (footer ? 10L : 0L);
-            if (next > bytes.length) {
-                return bytes.length;
+            if (next > length) {
+                return length;
             }
             cursor = (int) next;
         }
@@ -213,21 +323,22 @@ final class LocalMp3Index {
      * 途中で壊れたframeを「そこまでの短い曲」として受理しない。音声frameの後ろで許すのは
      * 何も無い場合、ID3v1、または一般的なAPEv2だけに絞る。
      */
-    private static boolean isSupportedTrailer(byte[] bytes, int cursor) {
-        if (cursor == bytes.length) {
+    private static boolean isSupportedTrailer(FileChannel channel, int length, int cursor)
+            throws IOException {
+        if (cursor == length) {
             return true;
         }
-        int audioEnd = bytes.length;
-        if (audioEnd - cursor >= ID3V1_BYTES && ascii(bytes, audioEnd - ID3V1_BYTES, "TAG")) {
+        int audioEnd = length;
+        if (audioEnd - cursor >= ID3V1_BYTES && asciiAt(channel, audioEnd - ID3V1_BYTES, "TAG")) {
             audioEnd -= ID3V1_BYTES;
         }
         if (cursor == audioEnd) {
             return true;
         }
-        if (audioEnd - cursor < 32 || !ascii(bytes, audioEnd - 32, "APETAGEX")) {
+        if (audioEnd - cursor < 32 || !asciiAt(channel, audioEnd - 32, "APETAGEX")) {
             return false;
         }
-        final long apeSize = uint32Le(bytes, audioEnd - 20);
+        final long apeSize = uint32LeAt(channel, audioEnd - 20);
         if (apeSize < 32L || apeSize > audioEnd - cursor) {
             return false;
         }
@@ -236,29 +347,30 @@ final class LocalMp3Index {
             return true;
         }
         // APEv2 headerは任意で、footerと同じ32byte構造をtag本体の直前に持つ。
-        return tagStart - 32L == cursor && ascii(bytes, cursor, "APETAGEX");
+        return tagStart - 32L == cursor && asciiAt(channel, cursor, "APETAGEX");
     }
 
-    private static Gapless gapless(byte[] bytes, int frameStart, long encodedSamples) {
-        final int version = (bytes[frameStart + 1] >>> 3) & 0x3;
-        final boolean mono = ((bytes[frameStart + 3] >>> 6) & 0x3) == 0x3;
-        final boolean hasCrc = (bytes[frameStart + 1] & 0x1) == 0;
+    /** 最初の frame の中から Xing/Info と LAME/Lavc の gapless 情報を読む。 */
+    private static Gapless gapless(byte[] frame, long encodedSamples) {
+        final int frameEnd = frame.length;
+        final int version = (frame[1] >>> 3) & 0x3;
+        final boolean mono = ((frame[3] >>> 6) & 0x3) == 0x3;
+        final boolean hasCrc = (frame[1] & 0x1) == 0;
         final int sideInfo = version == 0x3 ? (mono ? 17 : 32) : (mono ? 9 : 17);
-        final int xing = frameStart + HEADER_BYTES + (hasCrc ? 2 : 0) + sideInfo;
-        final int frameEnd = frameStart + Mp3Decoder.getFrameSize(bytes, frameStart);
-        final boolean xingTag = ascii(bytes, xing, "Xing");
-        final boolean infoTag = ascii(bytes, xing, "Info");
+        final int xing = HEADER_BYTES + (hasCrc ? 2 : 0) + sideInfo;
+        final boolean xingTag = ascii(frame, xing, "Xing");
+        final boolean infoTag = ascii(frame, xing, "Info");
         if (xing + 8 > frameEnd || !(xingTag || infoTag)) {
             return new Gapless(false, false, 0L, 0L);
         }
 
-        final int flags = int32(bytes, xing + 4);
+        final int flags = int32(frame, xing + 4);
         if ((flags & 0x1) != 0) {
             if (xing + 12 > frameEnd) {
                 throw new ResolveException(FailureReason.UNKNOWN, "incomplete MP3 frame count");
             }
-            final long declaredFrames = Integer.toUnsignedLong(int32(bytes, xing + 8));
-            final long scannedFrames = encodedSamples / Mp3Decoder.getSamplesPerFrame(bytes, frameStart);
+            final long declaredFrames = Integer.toUnsignedLong(int32(frame, xing + 8));
+            final long scannedFrames = encodedSamples / Mp3Decoder.getSamplesPerFrame(frame, 0);
             // 本体のXing seekerは宣言値でdurationを計算する。実frame数と違う値を許すと、
             // こちらでclampしても本体ではpercent>=100となりTOCの範囲外へ進む。
             if (declaredFrames == 0L || declaredFrames != scannedFrames) {
@@ -268,25 +380,107 @@ final class LocalMp3Index {
         final boolean requiredFields = (flags & XING_REQUIRED_FLAGS) == XING_REQUIRED_FLAGS;
         // Mp3XingSeekerはoffset 36の"Xing"かつflags 1/2/4が揃った時だけ使われる。
         // "Info"は同じ配置でもconstant-rate seekerへ落ちる。
-        final boolean lavaRecognizesXing = xing - frameStart == 36 && xingTag && requiredFields;
+        final boolean lavaRecognizesXing = xing == 36 && xingTag && requiredFields;
         int cursor = xing + 8;
         if ((flags & 0x1) != 0) cursor += 4;
         if ((flags & 0x2) != 0) cursor += 4;
         if ((flags & 0x4) != 0) cursor += 100;
         if ((flags & 0x8) != 0) cursor += 4;
         // LAME/Lavc tagのencoder delayとpaddingはencoder string先頭から21byte後の3byte。
-        final int gapless = cursor + 21;
+        final int gaplessAt = cursor + 21;
         if (!requiredFields || cursor + 9 > frameEnd
-                || !(ascii(bytes, cursor, "LAME") || ascii(bytes, cursor, "Lavc"))
-                || gapless + 3 > frameEnd) {
+                || !(ascii(frame, cursor, "LAME") || ascii(frame, cursor, "Lavc"))
+                || gaplessAt + 3 > frameEnd) {
             return new Gapless(true, lavaRecognizesXing, 0L, 0L);
         }
-        final long delay = ((bytes[gapless] & 0xffL) << 4) | ((bytes[gapless + 1] & 0xf0) >>> 4);
-        final long padding = ((bytes[gapless + 1] & 0x0fL) << 8) | (bytes[gapless + 2] & 0xffL);
+        final long delay = ((frame[gaplessAt] & 0xffL) << 4) | ((frame[gaplessAt + 1] & 0xf0) >>> 4);
+        final long padding = ((frame[gaplessAt + 1] & 0x0fL) << 8) | (frame[gaplessAt + 2] & 0xffL);
         if (delay + padding >= encodedSamples) {
             return new Gapless(true, lavaRecognizesXing, 0L, 0L);
         }
         return new Gapless(true, lavaRecognizesXing, delay, padding);
+    }
+
+    /**
+     * 順方向に進む frame header だけを 8KB バッファから渡す読み手。frame ごとに syscall しないため、
+     * バッファ境界で header が割れた時だけ、その位置から読み直す。
+     */
+    private static final class HeaderReader {
+        private static final int BUFFER_BYTES = 8 * 1024;
+
+        private final FileChannel channel;
+        private final byte[] buffer = new byte[BUFFER_BYTES];
+        private long bufferStart = -1L;
+        private int bufferLength;
+
+        HeaderReader(FileChannel channel) {
+            this.channel = channel;
+        }
+
+        /** {@code position} の 4 byte を {@code out} へ読む。EOF で足りなければ {@code false}。 */
+        boolean readHeader(long position, byte[] out) throws IOException {
+            if (position < bufferStart || position + HEADER_BYTES > bufferStart + bufferLength) {
+                refill(position);
+            }
+            final int offset = (int) (position - bufferStart);
+            if (offset < 0 || offset + HEADER_BYTES > bufferLength) {
+                return false;
+            }
+            System.arraycopy(buffer, offset, out, 0, HEADER_BYTES);
+            return true;
+        }
+
+        private void refill(long position) throws IOException {
+            int total = 0;
+            while (total < buffer.length) {
+                final int read = channel.read(
+                        ByteBuffer.wrap(buffer, total, buffer.length - total), position + total);
+                if (read < 0) {
+                    break;
+                }
+                total += read;
+            }
+            bufferStart = position;
+            bufferLength = total;
+        }
+    }
+
+    /** 指定位置から最大 {@code length} byte 読む。読めたバイト数を返す。 */
+    private static int readAt(FileChannel channel, long position, byte[] out, int outOffset,
+            int length) throws IOException {
+        int total = 0;
+        while (total < length) {
+            final int read = channel.read(
+                    ByteBuffer.wrap(out, outOffset + total, length - total), position + total);
+            if (read < 0) {
+                break;
+            }
+            total += read;
+        }
+        return total;
+    }
+
+    private static boolean asciiAt(FileChannel channel, long position, String value)
+            throws IOException {
+        final byte[] bytes = new byte[value.length()];
+        if (readAt(channel, position, bytes, 0, bytes.length) < bytes.length) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if ((char) bytes[i] != value.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static long uint32LeAt(FileChannel channel, long position) throws IOException {
+        final byte[] bytes = new byte[4];
+        if (readAt(channel, position, bytes, 0, bytes.length) < bytes.length) {
+            throw new EOFException("truncated MP3 trailer");
+        }
+        return (bytes[0] & 0xffL) | ((bytes[1] & 0xffL) << 8)
+                | ((bytes[2] & 0xffL) << 16) | ((bytes[3] & 0xffL) << 24);
     }
 
     private static boolean ascii(byte[] bytes, int offset, String value) {
@@ -300,11 +494,6 @@ final class LocalMp3Index {
     private static int int32(byte[] bytes, int offset) {
         return ((bytes[offset] & 0xff) << 24) | ((bytes[offset + 1] & 0xff) << 16)
                 | ((bytes[offset + 2] & 0xff) << 8) | (bytes[offset + 3] & 0xff);
-    }
-
-    private static long uint32Le(byte[] bytes, int offset) {
-        return (bytes[offset] & 0xffL) | ((bytes[offset + 1] & 0xffL) << 8)
-                | ((bytes[offset + 2] & 0xffL) << 16) | ((bytes[offset + 3] & 0xffL) << 24);
     }
 
     private static long ceilDiv(long value, long divisor) {

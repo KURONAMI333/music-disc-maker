@@ -76,6 +76,10 @@ dependencies {
     testRuntimeOnly("org.slf4j:slf4j-simple:2.0.17")
 }
 
+tasks.named<JavaCompile>("compileTestJava") {
+    classpath += sourceSets.main.get().compileClasspath
+}
+
 tasks.named<Test>("test") {
     useJUnitPlatform()
     // 一部のテスト (FiniteStreamResumeTest 等) は MC の型をクラスとして読む。compile 時の classpath を足す。

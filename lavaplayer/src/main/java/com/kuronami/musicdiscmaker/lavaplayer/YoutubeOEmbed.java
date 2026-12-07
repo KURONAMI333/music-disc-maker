@@ -1,5 +1,6 @@
 package com.kuronami.musicdiscmaker.lavaplayer;
 
+import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -7,10 +8,8 @@ import java.util.regex.Pattern;
 
 import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,6 +41,8 @@ final class YoutubeOEmbed {
      */
     private static final Pattern WATCH_URL =
             Pattern.compile("^https://www\\.youtube\\.com/watch\\?v=[A-Za-z0-9_-]{11}$");
+    /** oEmbed の応答は数 KB。無上限で読まずに打ち切る。 */
+    static final int MAX_BODY_BYTES = 64 * 1024;
 
     private YoutubeOEmbed() {
     }
@@ -61,24 +62,26 @@ final class YoutubeOEmbed {
             return null;
         }
         final int timeout = (int) Math.min(timeoutMs, Integer.MAX_VALUE);
-        final RequestConfig cfg = RequestConfig.custom()
-                .setConnectTimeout(timeout)
-                .setSocketTimeout(timeout)
-                .setConnectionRequestTimeout(timeout)
-                .build();
-        try (CloseableHttpClient http = HttpClients.custom().setDefaultRequestConfig(cfg).build()) {
-            final HttpGet get = new HttpGet(ENDPOINT + "?url=" + encode(watchUrl) + "&format=json");
-            get.setHeader("Accept", "application/json");
-            get.setHeader("Accept-Language", "en");
-            final String body = http.execute(get, resp -> {
-                final int status = resp.getStatusLine().getStatusCode();
-                if (status != HttpStatus.SC_OK) {
-                    // 存在しない動画は 404。それ以外の非 200 も曲名が取れないという意味では同じ。
-                    LOGGER.debug("oEmbed returned status {} for {}", status, watchUrl);
-                    return null;
-                }
-                return EntityUtils.toString(resp.getEntity(), StandardCharsets.UTF_8);
-            });
+        final RequestConfig cfg = SharedHttp.requestConfig(timeout);
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        final HttpGet get = new HttpGet(ENDPOINT + "?url=" + encode(watchUrl) + "&format=json");
+        get.setConfig(cfg);
+        get.setHeader("Accept", "application/json");
+        get.setHeader("Accept-Language", "en");
+        try (CloseableHttpResponse resp = SharedHttp.client().execute(get)) {
+            final int status = resp.getStatusLine().getStatusCode();
+            if (status != HttpStatus.SC_OK) {
+                // 存在しない動画は 404。それ以外の非 200 も曲名が取れないという意味では同じ。
+                LOGGER.debug("oEmbed returned status {} for {}", status, watchUrl);
+                return null;
+            }
+            if (resp.getEntity() == null) {
+                return null;
+            }
+            final String body;
+            try (InputStream in = resp.getEntity().getContent()) {
+                body = SharedHttp.readLimitedUtf8(in, MAX_BODY_BYTES, deadline);
+            }
             if (body == null || body.isBlank()) {
                 return null;
             }
@@ -94,7 +97,12 @@ final class YoutubeOEmbed {
         }
     }
 
-    private static String encode(String value) throws UnsupportedEncodingException {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8.name());
+    private static String encode(String value) {
+        try {
+            return URLEncoder.encode(value, StandardCharsets.UTF_8.name());
+        } catch (final UnsupportedEncodingException impossible) {
+            // UTF-8 は常に使えるためここには来ない。来ても取得失敗として扱わせる。
+            throw new IllegalStateException(impossible);
+        }
     }
 }

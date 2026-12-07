@@ -110,11 +110,45 @@ tasks.register<Sync>("copyDependencies") {
     from(library.copyRecursive().apply {
         exclude(mapOf("group" to "org.slf4j", "module" to "slf4j-api"))
         exclude(mapOf("group" to "com.tianscar.javasound", "module" to "javasound-alac"))
+        // compile-only の注釈用 jar。実行時には何も参照しないため同梱しない。
+        exclude(mapOf("group" to "org.jetbrains", "module" to "annotations"))
     })
     into(layout.buildDirectory.dir("dependencies"))
     rename { it + ".packed" }
 }
 
+// 1.21+ (Java 21/25) は 64bit JVM 専用のため、32bit native だけを落とした版も出す。
+// 1.20.1 (Java 17) のセルは従来どおり全 native 入りの copyDependencies を使う。
+val nativesJar = library.elements.map { files ->
+    files.map { it.asFile }.first { it.name.startsWith("lavaplayer-natives-") }
+}
+val repackNatives64 = tasks.register<Jar>("repackNatives64") {
+    from(nativesJar.map { zipTree(it) }) {
+        exclude("natives/linux-arm/**")
+        exclude("natives/linux-armhf/**")
+        exclude("natives/linux-aarch32/**")
+        exclude("natives/linux-x86/**")
+        exclude("natives/win-x86/**")
+    }
+    archiveFileName.set(nativesJar.map { it.name })
+    destinationDirectory.set(layout.buildDirectory.dir("repacked"))
+}
+
+tasks.register<Sync>("copyDependencies64") {
+    from(repackAlac)
+    from(repackNatives64)
+    from(library.copyRecursive().apply {
+        exclude(mapOf("group" to "org.slf4j", "module" to "slf4j-api"))
+        exclude(mapOf("group" to "com.tianscar.javasound", "module" to "javasound-alac"))
+        exclude(mapOf("group" to "org.jetbrains", "module" to "annotations"))
+        // 生の natives は上の repackNatives64 (32bit 除去後) だけを入れる。
+        exclude(mapOf("group" to "net.hycrafthd.lavaplayer", "module" to "lavaplayer-natives"))
+    })
+    into(layout.buildDirectory.dir("dependencies64"))
+    rename { it + ".packed" }
+}
+
 tasks.named("assemble") {
     dependsOn(tasks.named("copyDependencies"))
+    dependsOn(tasks.named("copyDependencies64"))
 }

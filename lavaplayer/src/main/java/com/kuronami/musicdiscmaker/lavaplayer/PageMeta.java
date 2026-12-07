@@ -2,16 +2,22 @@ package com.kuronami.musicdiscmaker.lavaplayer;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.apache.http.Header;
+import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +65,16 @@ final class PageMeta {
     private static final String UA =
             "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
     private static final Pattern CONTENT = Pattern.compile("(?i)\\bcontent\\s*=\\s*[\"']([^\"']*)[\"']");
+    /** og タグの抽出パターンはプロパティ名 ({@code title} 等) ごとに 1 本だけ作って使い回す。 */
+    private static final Map<String, Pattern> OG_PATTERNS = new ConcurrentHashMap<>();
+
+    /** ページ本文の上限。og タグは head にあるので、数百 KB で打ち切っても曲名は読める。 */
+    static final int MAX_HTML_BYTES = 512 * 1024;
+    /** 手動で追従するリダイレクトの上限 (ホップ数)。 */
+    private static final int MAX_REDIRECTS = 3;
+    /** リダイレクトで許可する Spotify のホスト。 */
+    private static final Set<String> SPOTIFY_HOSTS =
+            Set.of("open.spotify.com", "play.spotify.com", "www.spotify.com", "spotify.com");
 
     /** ページを読みに行く 1 回分。テストはこれを差し替えてネットワークに出ない。 */
     @FunctionalInterface
@@ -145,18 +161,101 @@ final class PageMeta {
      * @throws Exception 取得できなかった
      */
     static String fetchPage(String url, int timeoutMs) throws Exception {
-        final RequestConfig cfg = RequestConfig.custom()
-                .setConnectTimeout(timeoutMs)
-                .setSocketTimeout(timeoutMs)
-                .setConnectionRequestTimeout(timeoutMs)
-                .build();
-        try (CloseableHttpClient http = HttpClients.custom().setDefaultRequestConfig(cfg).build()) {
-            final HttpGet get = new HttpGet(url.trim());
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        final String originalHost = hostOf(url.trim());
+        String current = url.trim();
+        for (int hop = 0; ; hop++) {
+            final long remaining = remainingBeforeHop(deadline, System.currentTimeMillis());
+            final HttpGet get = new HttpGet(current);
+            get.setConfig(SharedHttp.requestConfig((int) Math.min(timeoutMs, remaining)));
             get.setHeader("User-Agent", UA);
             get.setHeader("Accept-Language", "en");
-            return http.execute(get,
-                    resp -> EntityUtils.toString(resp.getEntity(), StandardCharsets.UTF_8));
+            try (CloseableHttpResponse resp = SharedHttp.client().execute(get)) {
+                final int status = resp.getStatusLine().getStatusCode();
+                if (isRedirect(status)) {
+                    if (hop >= MAX_REDIRECTS) {
+                        throw new IOException("too many redirects from " + url);
+                    }
+                    final Header location = resp.getFirstHeader("Location");
+                    if (location == null || location.getValue() == null) {
+                        throw new IOException("redirect without a Location from " + current);
+                    }
+                    current = resolveRedirect(current, location.getValue(), originalHost);
+                    EntityUtils.consumeQuietly(resp.getEntity());
+                    continue;
+                }
+                if (resp.getEntity() == null) {
+                    EntityUtils.consumeQuietly(resp.getEntity());
+                    return null;
+                }
+                try (InputStream in = resp.getEntity().getContent()) {
+                    // og タグは head にある。本文全体はいらない (巨大応答で解決スレッドを埋めない)。
+                    return SharedHttp.readLimitedUtf8(in, MAX_HTML_BYTES, deadline);
+                }
+            }
         }
+    }
+
+    /** ホップ開始時点の残り時間。締切を過ぎていたらこの取得全体を打ち切る。 */
+    static long remainingBeforeHop(long deadline, long nowMs) throws IOException {
+        final long remaining = deadline - nowMs;
+        if (remaining <= 0L) {
+            throw new IOException("timeout");
+        }
+        return remaining;
+    }
+
+    private static boolean isRedirect(int status) {
+        // 308 は HttpStatus に定数が無いためリテラルで受ける。
+        return status == HttpStatus.SC_MOVED_PERMANENTLY || status == HttpStatus.SC_MOVED_TEMPORARILY
+                || status == HttpStatus.SC_SEE_OTHER || status == HttpStatus.SC_TEMPORARY_REDIRECT
+                || status == 308;
+    }
+
+    private static String hostOf(String url) {
+        try {
+            return new URI(url).getHost();
+        } catch (final URISyntaxException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * リダイレクト先を検証して絶対 URL にする。許可するのは https で、ホストが元のホスト・
+     * 現在のホスト・許可された Spotify ホストのいずれかである先だけ。ループバックへの http は
+     * テスト用に許す (本物の取得先は常に https の Spotify 固定)。
+     */
+    private static String resolveRedirect(String currentUrl, String location, String originalHost)
+            throws IOException {
+        final URI resolved;
+        try {
+            resolved = new URI(currentUrl).resolve(location.trim());
+        } catch (final URISyntaxException | IllegalArgumentException ex) {
+            throw new IOException("invalid redirect from " + currentUrl, ex);
+        }
+        final String scheme = resolved.getScheme();
+        final String host = resolved.getHost();
+        if (host == null) {
+            throw new IOException("refusing a redirect without a host from " + currentUrl);
+        }
+        final boolean https = "https".equalsIgnoreCase(scheme);
+        final boolean loopbackHttp = "http".equalsIgnoreCase(scheme) && isLoopbackHost(host);
+        if (!https && !loopbackHttp) {
+            throw new IOException("refusing a non-https redirect to " + resolved);
+        }
+        final String currentHost = hostOf(currentUrl);
+        final boolean allowed = host.equalsIgnoreCase(originalHost)
+                || host.equalsIgnoreCase(currentHost)
+                || SPOTIFY_HOSTS.contains(host.toLowerCase(java.util.Locale.ROOT));
+        if (!allowed) {
+            throw new IOException("refusing a redirect to an unlisted host: " + host);
+        }
+        return resolved.toString();
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)
+                || "::1".equals(host) || "[::1]".equals(host);
     }
 
     /** 照会 API の応答に許す大きさ。曲 1 件の JSON がこれを超えることは無い。 */
@@ -181,42 +280,36 @@ final class PageMeta {
      * @throws Exception 取得できなかった・2xx でない・大きすぎる
      */
     static String fetchJson(String url, int timeoutMs) throws Exception {
-        final RequestConfig cfg = RequestConfig.custom()
-                .setConnectTimeout(timeoutMs)
-                .setSocketTimeout(timeoutMs)
-                .setConnectionRequestTimeout(timeoutMs)
-                .build();
-        try (CloseableHttpClient http = HttpClients.custom()
-                .setDefaultRequestConfig(cfg)
-                .disableRedirectHandling()
-                .build()) {
-            final HttpGet get = new HttpGet(url.trim());
-            get.setHeader("User-Agent", API_UA);
-            get.setHeader("Accept", "application/json");
-            return http.execute(get, resp -> {
-                final int status = resp.getStatusLine().getStatusCode();
-                if (status < 200 || status >= 300) {
-                    throw new IOException("HTTP " + status + " from " + url);
+        final RequestConfig cfg = SharedHttp.requestConfig(timeoutMs);
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        final HttpGet get = new HttpGet(url.trim());
+        get.setConfig(cfg);
+        get.setHeader("User-Agent", API_UA);
+        get.setHeader("Accept", "application/json");
+        try (CloseableHttpResponse resp = SharedHttp.client().execute(get)) {
+            final int status = resp.getStatusLine().getStatusCode();
+            if (status < 200 || status >= 300) {
+                throw new IOException("HTTP " + status + " from " + url);
+            }
+            if (resp.getEntity() == null) {
+                throw new IOException("empty response from " + url);
+            }
+            try (InputStream in = resp.getEntity().getContent()) {
+                final byte[] bytes = SharedHttp.readLimited(in, MAX_JSON_BYTES + 1, deadline);
+                if (bytes.length > MAX_JSON_BYTES) {
+                    throw new IOException("response from " + url + " is larger than "
+                            + MAX_JSON_BYTES + " bytes");
                 }
-                if (resp.getEntity() == null) {
-                    throw new IOException("empty response from " + url);
-                }
-                try (InputStream in = resp.getEntity().getContent()) {
-                    final byte[] bytes = in.readNBytes(MAX_JSON_BYTES + 1);
-                    if (bytes.length > MAX_JSON_BYTES) {
-                        throw new IOException("response from " + url + " is larger than "
-                                + MAX_JSON_BYTES + " bytes");
-                    }
-                    return new String(bytes, StandardCharsets.UTF_8);
-                }
-            });
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
         }
     }
 
     /** {@code <meta property="og:<prop>" content="...">} の content を取り出す。 */
     static String og(String html, String prop) {
-        final Matcher tag = Pattern.compile(
-                "(?i)<meta\\b[^>]*\\bproperty\\s*=\\s*[\"']og:" + prop + "[\"'][^>]*>").matcher(html);
+        final Pattern pattern = OG_PATTERNS.computeIfAbsent(prop, p -> Pattern.compile(
+                "(?i)<meta\\b[^>]*\\bproperty\\s*=\\s*[\"']og:" + p + "[\"'][^>]*>"));
+        final Matcher tag = pattern.matcher(html);
         if (tag.find()) {
             final Matcher c = CONTENT.matcher(tag.group());
             if (c.find()) {

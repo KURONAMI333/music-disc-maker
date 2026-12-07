@@ -164,29 +164,66 @@ final class MatroskaTrackScanner {
         return value;
     }
 
-    /** 1 byte ずつの先読みと自由位置への seek だけを提供する小さなカーソル。 */
+    /**
+     * 8KB バッファ読みのカーソル。1 byte ずつの syscall を避けつつ、自由位置への seek は
+     * バッファ内の移動で済ませる (範囲外の時だけ channel へ位置を付け替える)。
+     */
     private static final class Cursor {
+        private static final int BUFFER_BYTES = 8 * 1024;
+
         private final SeekableByteChannel channel;
-        private final ByteBuffer one = ByteBuffer.allocate(1);
+        private final ByteBuffer buffer = ByteBuffer.allocate(BUFFER_BYTES);
+        /** バッファ先頭のファイル位置。 */
+        private long bufferStart = -1L;
+        /** バッファ内の次に読む位置。 */
+        private int bufferPos;
+        /** バッファ内の有効バイト数。 */
+        private int bufferLimit;
+        /** 論理位置 (次に読む byte のファイル位置)。 */
+        private long pos;
 
         Cursor(SeekableByteChannel channel) {
             this.channel = channel;
         }
 
-        long position() throws IOException {
-            return channel.position();
+        long position() {
+            return pos;
         }
 
-        void position(long position) throws IOException {
-            channel.position(position);
+        void position(long position) {
+            pos = position;
+            if (position >= bufferStart && position < bufferStart + bufferLimit) {
+                bufferPos = (int) (position - bufferStart);
+            } else {
+                bufferStart = position;
+                bufferPos = 0;
+                bufferLimit = 0;
+            }
         }
 
         int read() throws IOException {
-            one.clear();
-            if (channel.read(one) < 0) {
+            if (bufferLimit == 0 || pos >= bufferStart + bufferLimit) {
+                refill();
+            }
+            final int value = buffer.get(bufferPos++) & 0xFF;
+            pos++;
+            return value;
+        }
+
+        private void refill() throws IOException {
+            channel.position(pos);
+            buffer.clear();
+            int read = channel.read(buffer);
+            while (read == 0) {
+                read = channel.read(buffer);
+            }
+            if (read < 0) {
                 throw new EOFException("Truncated matroska structure");
             }
-            return one.get(0) & 0xFF;
+            buffer.flip();
+            bufferStart = pos;
+            bufferPos = 0;
+            bufferLimit = buffer.remaining();
         }
     }
 }

@@ -54,6 +54,10 @@ class LavaAudioSource implements IAudioSource, AudioEventListener {
 
     private byte[] leftover;
     private int leftoverPos;
+    /** {@link #leftover} の有効長。バッファは再利用するため、配列長とは別に持つ。 */
+    private int leftoverLength;
+    /** downmix の作業バッファ。不足時のみ拡張する (read は単一の Sound engine スレッドから呼ばれる)。 */
+    private byte[] downmixScratch;
     private volatile boolean ended;
     /**
      * frame を取れない状態が始まった時刻。{@code 0} = 空腹ではない。
@@ -159,13 +163,14 @@ class LavaAudioSource implements IAudioSource, AudioEventListener {
 
         while (written < len) {
             if (leftover != null) {
-                final int n = Math.min(len - written, leftover.length - leftoverPos);
+                final int n = Math.min(len - written, leftoverLength - leftoverPos);
                 System.arraycopy(leftover, leftoverPos, dst, off + written, n);
                 leftoverPos += n;
                 written += n;
-                if (leftoverPos >= leftover.length) {
+                if (leftoverPos >= leftoverLength) {
                     leftover = null;
                     leftoverPos = 0;
+                    leftoverLength = 0;
                 }
                 continue;
             }
@@ -195,8 +200,10 @@ class LavaAudioSource implements IAudioSource, AudioEventListener {
             hungrySinceMs = 0L; // 実データが来た = 空腹の時計を戻す
             // lavaplayer 出力は stereo (MusicLoaderImpl の LAVA_OUTPUT_CHANNELS)。
             // ここで mono へ downmix して MC へ渡す (channels()==1 と整合)。
-            leftover = downmixStereoToMono(frame.getData());
+            final byte[] stereo = frame.getData();
+            leftover = downmixStereoToMono(stereo);
             leftoverPos = 0;
+            leftoverLength = stereo.length / 4 * 2;
         }
 
         if (written == 0) {
@@ -227,9 +234,13 @@ class LavaAudioSource implements IAudioSource, AudioEventListener {
      * interleaved stereo S16LE を mono S16LE へ downmix する (L/R 平均)。lavaplayer の出力は
      * stereo 固定 (LAVA_OUTPUT_CHANNELS) なので、ここで確実に mono 化する。奇数余りは切り捨てる。
      */
-    private static byte[] downmixStereoToMono(byte[] stereo) {
+    private byte[] downmixStereoToMono(byte[] stereo) {
         final int sampleFrames = stereo.length / 4; // 4 bytes = L(2) + R(2)
-        final byte[] mono = new byte[sampleFrames * 2];
+        final int needed = sampleFrames * 2;
+        if (downmixScratch == null || downmixScratch.length < needed) {
+            downmixScratch = new byte[needed];
+        }
+        final byte[] mono = downmixScratch;
         for (int i = 0; i < sampleFrames; i++) {
             final int s = i * 4;
             final short l = (short) ((stereo[s] & 0xFF) | (stereo[s + 1] << 8));
