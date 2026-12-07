@@ -573,6 +573,19 @@ public class MusicDiscMakerFabricClient implements ClientModInitializer {
             // 接続が変われば製作機の位置は別物を指す。client 解決の記録を捨てる。
             com.kuronami.musicdiscmaker.client.ClientTrackFallback.clearAll();
             ClientPlaybackManager.get().stopAll();
+            if (com.kuronami.musicdiscmaker.platform.Services.PLATFORM.isModLoaded("travelersbackpack")) {
+                com.kuronami.musicdiscmaker.compat.travelersbackpack.TravelersBackpackCompatClient.stopAll();
+            }
+            //? if >=1.21 {
+            if (com.kuronami.musicdiscmaker.platform.Services.PLATFORM.isModLoaded("additionaladditions")) {
+                com.kuronami.musicdiscmaker.compat.pocketjukebox.PocketJukeboxClient.stopAll();
+            }
+            //?}
+            //? if <1.21.2 {
+            /*if (com.kuronami.musicdiscmaker.platform.Services.PLATFORM.isModLoaded("sophisticatedcore")) {
+                com.kuronami.musicdiscmaker.compat.sophisticatedcore.SophisticatedCoreCompatClient.stopAll();
+            }
+            *///?}
         });
 
         // B5 (混在アルバムの先読み): MDM 再生が無い区間 (vanilla / 他 MOD ディスクの再生中) でも

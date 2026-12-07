@@ -1,5 +1,6 @@
 package com.kuronami.musicdiscmaker.client;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.IntConsumer;
 //? if >=1.21.11 {
@@ -225,6 +226,37 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
     private boolean curPaused;
     private boolean curDirectional = GoldenJukeboxBlockEntity.DIRECTIONAL_DEFAULT;
 
+    // トグル送信後に BE が追いつくまで、サーバーの旧値で表示を巻き戻さない退避 (SpeakerScreen と同型)。
+    private static final long TOGGLE_PENDING_MS = 1000L;
+    private Boolean pendingShuffle;
+    private long pendingShuffleUntilMs;
+    private Boolean pendingRepeat;
+    private long pendingRepeatUntilMs;
+    private Boolean pendingPaused;
+    private long pendingPausedUntilMs;
+    private Boolean pendingDirectional;
+    private long pendingDirectionalUntilMs;
+
+    // refreshTransportSprites の直前スナップショット。状態が変わった時だけスプライトを書き換える。
+    private boolean snapValid;
+    private boolean snapShuffle;
+    private boolean snapRepeat;
+    private boolean snapPaused;
+    private boolean snapDirectional;
+    private boolean snapNavigable;
+    private boolean snapAlbumNegative;
+    private boolean snapHasDisc;
+    private boolean snapStopped;
+    private boolean snapLive;
+
+    // 同一フレームでラベルとシークバーが同じ時刻を整形し直さないための小さなメモ。
+    private final LinkedHashMap<Long, String> formatCache = new LinkedHashMap<>(16, 0.75F, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<Long, String> eldest) {
+            return size() > 8;
+        }
+    };
+
     private IconButton repeatButton;
     private IconButton shuffleButton;
     private IconButton playPauseButton;
@@ -264,6 +296,9 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
     @Override
     protected void init() {
         super.init();
+        // リサイズ/F11 では同一インスタンスへ init が再実行されウィジェットが作り直される。
+        // スナップショットを残すと新しいボタンへ状態が反映されず、空白テクスチャのままになる。
+        snapValid = false;
         final GoldenJukeboxBlockEntity be = menu.getBlockEntity();
         this.curRange = be.getRangeBlocks();
         this.curVolume = be.getVolumePercent();
@@ -277,6 +312,8 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                 20, LOOP_SPRITE,
                 Component.translatable("gui.music_disc_maker.golden_jukebox.shuffle_toggle"), () -> {
                     curShuffle = !curShuffle;
+                    pendingShuffle = curShuffle;
+                    pendingShuffleUntilMs = System.currentTimeMillis() + TOGGLE_PENDING_MS;
                     sendShuffle();
                 }));
         this.previousButton = addRenderableWidget(new IconButton(leftPos + PREVIOUS_X, topPos + TRANSPORT_Y,
@@ -292,6 +329,8 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                         }
                     } else {
                         curPaused = !curPaused;
+                        pendingPaused = curPaused;
+                        pendingPausedUntilMs = System.currentTimeMillis() + TOGGLE_PENDING_MS;
                         sendConfig();
                     }
                 }));
@@ -302,6 +341,8 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
         this.repeatButton = addRenderableWidget(new IconButton(leftPos + REPEAT_X, topPos + TRANSPORT_Y,
                 20, LOOP_SPRITE, Component.translatable("gui.music_disc_maker.golden_jukebox.repeat_toggle"), () -> {
                     curRepeat = !curRepeat;
+                    pendingRepeat = curRepeat;
+                    pendingRepeatUntilMs = System.currentTimeMillis() + TOGGLE_PENDING_MS;
                     sendConfig();
                 }));
 
@@ -327,18 +368,40 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                 DIR_W, LOOP_SPRITE,
                 Component.translatable("gui.music_disc_maker.golden_jukebox.directional"), () -> {
                     curDirectional = !curDirectional;
+                    pendingDirectional = curDirectional;
+                    pendingDirectionalUntilMs = System.currentTimeMillis() + TOGGLE_PENDING_MS;
                     sendConfig();
                 }));
 
         refreshTransportSprites();
     }
 
-    /** BE 状態からトグルのスプライト・活性を更新する。 */
+    /** BE 状態からトグルのスプライト・活性を更新する。直前から状態が変わった時だけ書き換える。 */
     private void refreshTransportSprites() {
         final GoldenJukeboxBlockEntity be = menu.getBlockEntity();
         final boolean navigable = be.navigableTrackCount() > 1;
+        final boolean albumNegative = be.getAlbumTrack() < 0;
+        final boolean hasDisc = be.hasDisc();
+        final boolean stopped = be.isStopped();
+        final boolean live = be.isLiveStream();
+        if (snapValid && snapShuffle == curShuffle && snapRepeat == curRepeat && snapPaused == curPaused
+                && snapDirectional == curDirectional && snapNavigable == navigable
+                && snapAlbumNegative == albumNegative && snapHasDisc == hasDisc && snapStopped == stopped
+                && snapLive == live) {
+            return;
+        }
+        snapValid = true;
+        snapShuffle = curShuffle;
+        snapRepeat = curRepeat;
+        snapPaused = curPaused;
+        snapDirectional = curDirectional;
+        snapNavigable = navigable;
+        snapAlbumNegative = albumNegative;
+        snapHasDisc = hasDisc;
+        snapStopped = stopped;
+        snapLive = live;
         if (shuffleButton != null) {
-            shuffleButton.active = navigable && be.getAlbumTrack() < 0;
+            shuffleButton.active = navigable && albumNegative;
             shuffleButton.setTransportSprite(curShuffle ? SPRITE_SHUFFLE_ON : SPRITE_SHUFFLE_OFF, LOOP_SPRITE);
         }
         if (previousButton != null) {
@@ -346,17 +409,17 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
             previousButton.setTransportSprite(navigable ? SPRITE_PREVIOUS : SPRITE_PREVIOUS_OFF, LOOP_SPRITE);
         }
         if (playPauseButton != null) {
-            playPauseButton.active = be.hasDisc();
+            playPauseButton.active = hasDisc;
             // 一時停止中・自然終了後は「再生」アイコン、再生中は「一時停止」アイコン。
-            playPauseButton.setTransportSprite((curPaused || be.isStopped()) ? SPRITE_PLAY : SPRITE_PAUSE, 20);
+            playPauseButton.setTransportSprite((curPaused || stopped) ? SPRITE_PLAY : SPRITE_PAUSE, 20);
         }
         if (nextButton != null) {
             nextButton.active = navigable;
             nextButton.setTransportSprite(navigable ? SPRITE_NEXT : SPRITE_NEXT_OFF, LOOP_SPRITE);
         }
         if (repeatButton != null) {
-            repeatButton.active = !be.isLiveStream();
-            repeatButton.setTransportSprite(curRepeat && !be.isLiveStream()
+            repeatButton.active = !live;
+            repeatButton.setTransportSprite(curRepeat && !live
                     ? SPRITE_REPEAT_ON : SPRITE_REPEAT_OFF, LOOP_SPRITE);
         }
         if (directionalButton != null) {
@@ -401,9 +464,16 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                 be.getBlockPos(), menu.containerId, be.playbackCursor().generation(), curShuffle));
     }
 
-    private static String formatMs(long ms) {
+    private String formatMs(long ms) {
+        // 表示は秒単位なのでキーも秒にする (ms のままだと毎フレーム外れる)。
         final long totalSeconds = Math.max(0L, ms) / 1000L;
-        return String.format("%d:%02d", totalSeconds / 60L, totalSeconds % 60L);
+        final String cached = formatCache.get(totalSeconds);
+        if (cached != null) {
+            return cached;
+        }
+        final String built = String.format("%d:%02d", totalSeconds / 60L, totalSeconds % 60L);
+        formatCache.put(totalSeconds, built);
+        return built;
     }
 
     /**
@@ -630,16 +700,33 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
         // 別プレイヤー操作等で BE 状態が変わったらトグルを追随させる。
     *///?}
         final GoldenJukeboxBlockEntity be = menu.getBlockEntity();
-        if (be.isPaused() != curPaused) {
+        // 送信したトグル値が BE に届くまで、旧値での巻き戻し表示をしない (退避の期限内はローカル値を守る)。
+        if (pendingPaused != null && (be.isPaused() == pendingPaused
+                || System.currentTimeMillis() > pendingPausedUntilMs)) {
+            pendingPaused = null;
+        }
+        if (pendingPaused == null && be.isPaused() != curPaused) {
             curPaused = be.isPaused();
         }
-        if (be.isRepeat() != curRepeat) {
+        if (pendingRepeat != null && (be.isRepeat() == pendingRepeat
+                || System.currentTimeMillis() > pendingRepeatUntilMs)) {
+            pendingRepeat = null;
+        }
+        if (pendingRepeat == null && be.isRepeat() != curRepeat) {
             curRepeat = be.isRepeat();
         }
-        if (be.isShuffle() != curShuffle) {
+        if (pendingShuffle != null && (be.isShuffle() == pendingShuffle
+                || System.currentTimeMillis() > pendingShuffleUntilMs)) {
+            pendingShuffle = null;
+        }
+        if (pendingShuffle == null && be.isShuffle() != curShuffle) {
             curShuffle = be.isShuffle();
         }
-        if (be.isDirectional() != curDirectional) {
+        if (pendingDirectional != null && (be.isDirectional() == pendingDirectional
+                || System.currentTimeMillis() > pendingDirectionalUntilMs)) {
+            pendingDirectional = null;
+        }
+        if (pendingDirectional == null && be.isDirectional() != curDirectional) {
             curDirectional = be.isDirectional();
         }
         refreshTransportSprites();

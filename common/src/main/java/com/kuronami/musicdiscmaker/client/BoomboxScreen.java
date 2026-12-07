@@ -125,6 +125,19 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private VolumeSlider volumeSlider;
     private SeekBar seekBar;
 
+    // refreshWidgets の直前スナップショット。状態が変わった時だけウィジェットを書き換える (初回は必ず更新)。
+    private boolean widgetsSnapValid;
+    private boolean snapReady;
+    private boolean snapMedia;
+    private boolean snapNavigable;
+    private boolean snapLive;
+    private boolean snapPlaying;
+    private boolean snapShuffle;
+    private boolean snapRepeat;
+    private boolean snapSeekable;
+    private int snapVolume;
+    private boolean snapEditing;
+
     public BoomboxScreen(BoomboxMenu menu, Inventory playerInventory, Component title) {
         //? if >=26.1 {
         super(menu, playerInventory, title, BoomboxScreenLayout.PANEL_WIDTH, BoomboxScreenLayout.PANEL_HEIGHT);
@@ -140,6 +153,9 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     @Override
     protected void init() {
         super.init();
+        // リサイズ/F11 では同一インスタンスへ init が再実行されウィジェットが作り直される。
+        // スナップショットを残すと新しいボタンへ状態が反映されない。
+        widgetsSnapValid = false;
         this.shuffleButton = addRenderableWidget(button(GoldenJukeboxTransportLayout.SHUFFLE,
                 "gui.music_disc_maker.golden_jukebox.shuffle_toggle",
                 () -> sendControl(ControlBoomboxPayload.SHUFFLE, toggledShuffleValue())));
@@ -265,10 +281,31 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         final boolean media = ready && hasMedia();
         final boolean navigable = ready && menu.navigableTrackCount() > 1;
         final boolean live = isLive();
+        final boolean playing = state != null && state.cursor().state() == PlaybackCursor.State.PLAYING;
+        final boolean shuffle = state != null && state.shuffle();
+        final boolean repeat = state != null && state.repeat();
+        final boolean seekable = isSeekable();
+        final int volume = ready ? currentVolume() : -1;
+        final boolean editing = volumeSlider != null && volumeSlider.isEditing();
+        if (widgetsSnapValid && snapReady == ready && snapMedia == media && snapNavigable == navigable
+                && snapLive == live && snapPlaying == playing && snapShuffle == shuffle && snapRepeat == repeat
+                && snapSeekable == seekable && snapVolume == volume && snapEditing == editing) {
+            return;
+        }
+        widgetsSnapValid = true;
+        snapReady = ready;
+        snapMedia = media;
+        snapNavigable = navigable;
+        snapLive = live;
+        snapPlaying = playing;
+        snapShuffle = shuffle;
+        snapRepeat = repeat;
+        snapSeekable = seekable;
+        snapVolume = volume;
+        snapEditing = editing;
         if (shuffleButton != null) {
             shuffleButton.active = navigable;
-            shuffleButton.setSprite(state != null && state.shuffle() ? SPRITE_SHUFFLE_ON : SPRITE_SHUFFLE_OFF,
-                    LOOP_SPRITE);
+            shuffleButton.setSprite(shuffle ? SPRITE_SHUFFLE_ON : SPRITE_SHUFFLE_OFF, LOOP_SPRITE);
         }
         if (previousButton != null) {
             previousButton.active = navigable;
@@ -276,7 +313,7 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         }
         if (playPauseButton != null) {
             playPauseButton.active = media;
-            playPauseButton.setSprite(isPlaying() ? SPRITE_PAUSE : SPRITE_PLAY, 20);
+            playPauseButton.setSprite(playing ? SPRITE_PAUSE : SPRITE_PLAY, 20);
         }
         if (nextButton != null) {
             nextButton.active = navigable;
@@ -284,15 +321,14 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         }
         if (repeatButton != null) {
             repeatButton.active = media && !live;
-            repeatButton.setSprite(state != null && state.repeat() && !live ? SPRITE_REPEAT_ON : SPRITE_REPEAT_OFF,
-                    LOOP_SPRITE);
+            repeatButton.setSprite(repeat && !live ? SPRITE_REPEAT_ON : SPRITE_REPEAT_OFF, LOOP_SPRITE);
         }
         if (seekBar != null) {
-            seekBar.active = ready && isSeekable();
+            seekBar.active = ready && seekable;
         }
         if (volumeSlider != null) volumeSlider.active = ready;
-        if (volumeSlider != null && ready && !volumeSlider.isEditing()) {
-            volumeSlider.setFromServer(currentVolume());
+        if (volumeSlider != null && ready && !editing) {
+            volumeSlider.setFromServer(volume);
         }
     }
 

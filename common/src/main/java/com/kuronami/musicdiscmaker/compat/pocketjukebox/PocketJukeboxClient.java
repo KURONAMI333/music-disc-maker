@@ -183,6 +183,16 @@ public final class PocketJukeboxClient {
     }
 
     /** AA の {@code stop()} の入口。ロード中の要求も含めて全部落とす。 */
+    /** ワールド退出時: ロード中も含めて全世代を無効化し、鳴っている声も止める。 */
+    public static void stopAll() {
+        advanceHookWatchDeadlineMs = -1L;
+        GENERATIONS.invalidateAll();
+        final PocketJukeboxAdvance.Voice voice = ADVANCE.release();
+        if (voice != null) {
+            voice.stop();
+        }
+    }
+
     public static void stop() {
         // 公正な観測窓が閉じた (曲が締切前に自分で止まった) だけなので誤検知にしない。
         advanceHookWatchDeadlineMs = -1L;
@@ -462,6 +472,16 @@ public final class PocketJukeboxClient {
     public static boolean holdsAdvance(int currentTrack) {
         advanceHookObserved = true;
         return ADVANCE.holdsAdvance(currentTrack);
+    }
+
+    /^* ワールド退出時: ロード中も含めて全世代を無効化し、鳴っている声も止める。 ^/
+    public static void stopAll() {
+        advanceHookWatchDeadlineMs = -1L;
+        GENERATIONS.invalidateAll();
+        final PocketJukeboxAdvance.Voice voice = ADVANCE.release();
+        if (voice != null) {
+            voice.stop();
+        }
     }
 
     /^* AA の {@code stop()} の入口。ロード中の要求も含めて全部落とす。 ^/

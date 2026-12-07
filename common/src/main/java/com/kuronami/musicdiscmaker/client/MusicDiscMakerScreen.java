@@ -107,6 +107,9 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
     private IconButton pasteButton;
     private IconButton folderButton;
     private IconButton clearButton;
+    /** clearButton のツールチップを最後に作った種別。同じ間は毎 tick 作り直さない。 */
+    private boolean clearTooltipSnapValid;
+    private boolean clearTooltipCancel;
     private boolean urlWasFocused;
     /** 取込中のファイル名を URL 欄へ出している間は、欄の文字を URL として送らない。 */
     private boolean localNameShown;
@@ -152,6 +155,9 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
     @Override
     protected void init() {
         super.init();
+        // リサイズ/F11 では同一インスタンスへ init が再実行されウィジェットが作り直される。
+        // スナップショットを残すと新しい clearButton へツールチップが付け直されない。
+        clearTooltipSnapValid = false;
         this.urlField = new EditBox(this.font, leftPos + MusicDiscMakerLayout.URL_X,
                 topPos + MusicDiscMakerLayout.URL_Y, MusicDiscMakerLayout.URL_W,
                 MusicDiscMakerLayout.URL_H,
@@ -688,10 +694,14 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
                 lastSentUrl = serverUrl;
             }
         }
-        // × は進行中だけ「取消」、それ以外は「消去」。状態に合わせてツールチップを替える。
-        clearButton.setTooltip(Tooltip.create(Component.translatable(
-                localUpload || shownTitle != null
-                        ? "gui.music_disc_maker.local.cancel" : "gui.music_disc_maker.clear")));
+        // × は進行中だけ「取消」、それ以外は「消去」。種別が変わった時だけツールチップを作り直す。
+        final boolean clearCancel = localUpload || shownTitle != null;
+        if (!clearTooltipSnapValid || clearTooltipCancel != clearCancel) {
+            clearTooltipSnapValid = true;
+            clearTooltipCancel = clearCancel;
+            clearButton.setTooltip(Tooltip.create(Component.translatable(
+                    clearCancel ? "gui.music_disc_maker.local.cancel" : "gui.music_disc_maker.clear")));
+        }
         final boolean focused = urlField.isFocused();
         if (urlWasFocused && !focused) {
             commitField(); // フォーカスを外した瞬間に URL (付け直し中は曲名) をコミット

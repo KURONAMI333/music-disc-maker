@@ -1,9 +1,9 @@
 package com.kuronami.musicdiscmaker.client;
 
-//? if >=1.21.2 {
 import com.kuronami.musicdiscmaker.MusicDiscMaker;
 import com.kuronami.musicdiscmaker.client.audio.ClientPlaybackManager;
 import com.kuronami.musicdiscmaker.client.render.SpeakerLinkOutlineRenderer;
+import com.kuronami.musicdiscmaker.platform.Services;
 
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -28,6 +28,23 @@ public final class ClientGameEvents {
         // 接続が変われば製作機の位置は別物を指す。client 解決の記録を捨てる。
         ClientTrackFallback.clearAll();
         ClientPlaybackManager.get().stopAll();
+        //? if <1.21.2 {
+/*        if (Services.PLATFORM.isModLoaded("create")) {
+            com.kuronami.musicdiscmaker.compat.create.CreateAudioClient.stopAll();
+        }
+        if (com.kuronami.musicdiscmaker.compat.aeronautics.SableCompat.isLoaded()) {
+            com.kuronami.musicdiscmaker.compat.aeronautics.SableAudioClient.stopAll();
+        }
+*///?}
+        if (Services.PLATFORM.isModLoaded("sophisticatedcore")) {
+            com.kuronami.musicdiscmaker.compat.sophisticatedcore.SophisticatedCoreCompatClient.stopAll();
+        }
+        if (Services.PLATFORM.isModLoaded("travelersbackpack")) {
+            com.kuronami.musicdiscmaker.compat.travelersbackpack.TravelersBackpackCompatClient.stopAll();
+        }
+        if (Services.PLATFORM.isModLoaded("additionaladditions")) {
+            com.kuronami.musicdiscmaker.compat.pocketjukebox.PocketJukeboxClient.stopAll();
+        }
     }
 
     @SubscribeEvent
@@ -50,6 +67,3 @@ public final class ClientGameEvents {
     *///?}
 
 }
-
-//?} else {
-//?}

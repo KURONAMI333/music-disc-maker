@@ -51,6 +51,11 @@ public final class SophisticatedCoreCompatClient {
     private SophisticatedCoreCompatClient() {
     }
 
+    /^* ワールド退出後に完了したロードを、新しいワールドへ持ち込まない。 ^/
+    public static void stopAll() {
+        GENERATIONS.invalidateAll();
+    }
+
     public static void play(BackpackPlayDiscPayload payload) {
         final CustomTrackData track = payload.track();
         if (track == null || track.isEmpty()) {
@@ -157,6 +162,11 @@ public final class SophisticatedCoreCompatClient {
     private static final PlaybackGenerations<UUID> GENERATIONS = new PlaybackGenerations<>();
 
     private SophisticatedCoreCompatClient() {
+    }
+
+    /^* ワールド退出後に完了したロードを、新しいワールドへ持ち込まない。 ^/
+    public static void stopAll() {
+        GENERATIONS.invalidateAll();
     }
 
     public static void play(BackpackPlayDiscPayload payload) {

@@ -139,6 +139,11 @@ public final class TravelersBackpackCompatClient {
         stopInternal();
     }
 
+    /** ワールド退出時: ロード中も含めて世代を無効化し、鳴っている音源も止める。 */
+    public static void stopAll() {
+        stopInternal();
+    }
+
     private static void stopInternal() {
         // まだロード中の要求もここで無効化する (鳴っている音源が無くても停止は空振りしない)。
         GENERATIONS.invalidate(SLOT);
@@ -297,6 +302,11 @@ public final class TravelersBackpackCompatClient {
 
     /^* {@code JukeboxWidget.stopDisc} の TAIL から呼ばれる。 ^/
     public static void onStopClicked() {
+        stopInternal();
+    }
+
+    /^* ワールド退出時: ロード中も含めて世代を無効化し、鳴っている音源も止める。 ^/
+    public static void stopAll() {
         stopInternal();
     }
 
@@ -462,6 +472,11 @@ public final class TravelersBackpackCompatClient {
 
     /^* {@code JukeboxWidget.stopDisc} の TAIL から呼ばれる。 ^/
     public static void onStopClicked() {
+        stopInternal();
+    }
+
+    /^* ワールド退出時: ロード中も含めて世代を無効化し、鳴っている音源も止める。 ^/
+    public static void stopAll() {
         stopInternal();
     }
 

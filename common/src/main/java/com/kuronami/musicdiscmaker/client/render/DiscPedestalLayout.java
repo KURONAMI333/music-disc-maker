@@ -113,16 +113,46 @@ public final class DiscPedestalLayout {
         poseStack.scale(LABEL_SCALE, -LABEL_SCALE, LABEL_SCALE);
     }
 
+    // (title, author) → ラベルの結果キャッシュ (render スレッド専用)。最古から上限で落とす。
+    private static final int LABEL_CACHE_MAX = 128;
+    private static final java.util.LinkedHashMap<String, List<FormattedCharSequence>> LABEL_CACHE =
+            new java.util.LinkedHashMap<>(16, 0.75F, false) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, List<FormattedCharSequence>> eldest) {
+                    return size() > LABEL_CACHE_MAX;
+                }
+            };
+
+    /** リソースリロード時 (F3+T・パック変更・Unicode フォント切替) に省略結果を捨てる。 */
+    public static void clearLabelCache() {
+        synchronized (LABEL_CACHE) {
+            LABEL_CACHE.clear();
+        }
+    }
+
     /**
      * 曲名を1行目、曲メタにあるアーティスト名を2行目へ置く。
      * 長い曲名を折り返して作者名を押し出さず、各行を同じ読みやすい大きさのまま省略する。
      */
     public static List<FormattedCharSequence> label(Font font, String title, String author) {
-        final FormattedCharSequence titleLine = Component.literal(ellipsize(font, title)).getVisualOrderText();
-        if (author.isBlank()) {
-            return List.of(titleLine);
+        // フォントが差し替わると同じ文字列でも省略位置が変わるため、指紋をキーに混ぜる。
+        // リロード時は clearLabelCache() でも捨てる (同じ Font オブジェクトのまま中身だけ替わる場合に備える)。
+        final String key = title + '\u0000' + author + '\u0000'
+                + System.identityHashCode(font) + '\u0000' + font.width("W") + '\u0000' + font.width("M");
+        synchronized (LABEL_CACHE) {
+            final List<FormattedCharSequence> cached = LABEL_CACHE.get(key);
+            if (cached != null) {
+                return cached;
+            }
         }
-        return List.of(titleLine, Component.literal(ellipsize(font, author)).getVisualOrderText());
+        final FormattedCharSequence titleLine = Component.literal(ellipsize(font, title)).getVisualOrderText();
+        final List<FormattedCharSequence> built = author.isBlank()
+                ? List.of(titleLine)
+                : List.of(titleLine, Component.literal(ellipsize(font, author)).getVisualOrderText());
+        synchronized (LABEL_CACHE) {
+            LABEL_CACHE.put(key, built);
+        }
+        return built;
     }
 
     private static String ellipsize(Font font, String value) {
@@ -139,7 +169,10 @@ public final class DiscPedestalLayout {
      * @param camera camera のワールド座標
      */
     public static boolean withinLabelRange(BlockPos pos, Vec3 camera) {
-        return camera.distanceToSqr(Vec3.atCenterOf(pos)) < LABEL_RANGE_SQR;
+        final double dx = camera.x - (pos.getX() + 0.5);
+        final double dy = camera.y - (pos.getY() + 0.5);
+        final double dz = camera.z - (pos.getZ() + 0.5);
+        return dx * dx + dy * dy + dz * dz < LABEL_RANGE_SQR;
     }
 
     /**
@@ -151,6 +184,12 @@ public final class DiscPedestalLayout {
      */
     public static boolean withinLabelRange(BlockPos pos) {
         final Entity camera = Minecraft.getInstance().getCameraEntity();
-        return camera != null && camera.distanceToSqr(Vec3.atCenterOf(pos)) < LABEL_RANGE_SQR;
+        if (camera == null) {
+            return false;
+        }
+        final double dx = camera.getX() - (pos.getX() + 0.5);
+        final double dy = camera.getY() - (pos.getY() + 0.5);
+        final double dz = camera.getZ() - (pos.getZ() + 0.5);
+        return dx * dx + dy * dy + dz * dz < LABEL_RANGE_SQR;
     }
 }

@@ -13,7 +13,6 @@ import com.kuronami.musicdiscmaker.client.render.DevicePartModels;
 import com.kuronami.musicdiscmaker.client.render.DiscPedestalRenderer;
 import com.kuronami.musicdiscmaker.client.render.GoldenJukeboxMinecartRenderer;
 import com.kuronami.musicdiscmaker.client.render.SpeakerBlockRenderer;
-import com.kuronami.musicdiscmaker.client.render.SpeakerLinkOutlineRenderer;
 import com.kuronami.musicdiscmaker.component.CustomTrackData;
 import com.kuronami.musicdiscmaker.component.TrackKey;
 import com.kuronami.musicdiscmaker.item.CustomMusicDiscItem;
@@ -35,7 +34,6 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
-import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.ModelEvent;
@@ -44,10 +42,8 @@ import net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactori
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
-import net.neoforged.neoforge.common.NeoForge;
 
 /^*
  * NeoForge client setup。dedicated server ではロードされないので client 専用コードを安全に参照できる。
@@ -131,10 +127,7 @@ public class MusicDiscMakerNeoForgeClient {
 
     @SubscribeEvent
     static void onClientSetup(FMLClientSetupEvent event) {
-        // サーバ離脱時に全再生を止める game-bus listener を登録する。
-        NeoForge.EVENT_BUS.addListener(MusicDiscMakerNeoForgeClient::onLoggingOut);
-        // 1.21.1 は ClientGameEvents の対象外なので、この帯自身で選択中の金ジュークを描く。
-        NeoForge.EVENT_BUS.addListener(MusicDiscMakerNeoForgeClient::onRenderLevel);
+        // サーバ離脱時の全停止と選択中スピーカーの描画は ClientGameEvents が一手に担う (全帯共通)。
 
         event.enqueueWork(() -> {
             if (com.kuronami.musicdiscmaker.compat.aeronautics.SableCompat.isLoaded()) {
@@ -174,28 +167,6 @@ public class MusicDiscMakerNeoForgeClient {
     static void onRegisterItemColors(RegisterColorHandlersEvent.Item event) {
         event.register(DiscDyeTint::color, ModItems.CUSTOM_MUSIC_DISC.get());
         event.register(AlbumDyeTint::color, ModItems.ALBUM.get(), ModItems.GOLDEN_ALBUM.get());
-    }
-
-    private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
-        // 接続が変われば製作機の位置は別物を指す。client 解決の記録を捨てる。
-        com.kuronami.musicdiscmaker.client.ClientTrackFallback.clearAll();
-        ClientPlaybackManager.get().stopAll();
-        if (com.kuronami.musicdiscmaker.platform.Services.PLATFORM.isModLoaded("create")) {
-            com.kuronami.musicdiscmaker.compat.create.CreateAudioClient.stopAll();
-        }
-        if (com.kuronami.musicdiscmaker.compat.aeronautics.SableCompat.isLoaded()) {
-            com.kuronami.musicdiscmaker.compat.aeronautics.SableAudioClient.stopAll();
-        }
-    }
-
-    /^*
-     * リンクを設定済みのスピーカーを手に持つ間、リンク先の金ジュークを太い全辺で囲む。
-     * AFTER_TRANSLUCENT_BLOCKS は通常の depth buffer を使うため、壁越しには見えない。
-     ^/
-    private static void onRenderLevel(RenderLevelStageEvent event) {
-        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
-            SpeakerLinkOutlineRenderer.renderLegacy(event.getPoseStack());
-        }
     }
 
     /^*

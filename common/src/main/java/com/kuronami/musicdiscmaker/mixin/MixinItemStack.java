@@ -48,14 +48,31 @@ public abstract class MixinItemStack {
         }
 
         final Font font = Minecraft.getInstance().font;
-        boolean wrappedAny = false;
-        final List<Component> out = new ArrayList<>(original.size());
-        for (final Component line : original) {
-            final List<Component> parts = DiscTooltipLines.wrap(line, font);
-            wrappedAny |= parts.size() > 1;
-            out.addAll(parts);
+        // 折り返しが要らない行だけならリスト自体を作らない (毎フレームの確保を避ける)。
+        List<Component> out = null;
+        for (int i = 0; i < original.size(); i++) {
+            final Component line = original.get(i);
+            if (font.width(line) <= DiscTooltipLines.MAX_WIDTH) {
+                if (out != null) {
+                    out.add(line);
+                }
+                continue;
+            }
+            final List<Component> wrapped = DiscTooltipLines.wrap(line, font);
+            if (wrapped.size() <= 1) {
+                // 1 行にしかならなかった場合は元の Component を残し、sub-span のスタイルを保つ。
+                if (out != null) {
+                    out.add(line);
+                }
+                continue;
+            }
+            if (out == null) {
+                out = new ArrayList<>(original.size() + 2);
+                out.addAll(original.subList(0, i));
+            }
+            out.addAll(wrapped);
         }
-        if (wrappedAny) {
+        if (out != null) {
             cir.setReturnValue(out);
         }
     }
@@ -96,14 +113,31 @@ public abstract class MixinItemStack {
         }
 
         final Font font = Minecraft.getInstance().font;
-        boolean wrappedAny = false;
-        final List<Component> out = new ArrayList<>(original.size());
-        for (final Component line : original) {
-            final List<Component> parts = DiscTooltipLines.wrap(line, font);
-            wrappedAny |= parts.size() > 1;
-            out.addAll(parts);
+        // 折り返しが要らない行だけならリスト自体を作らない (毎フレームの確保を避ける)。
+        List<Component> out = null;
+        for (int i = 0; i < original.size(); i++) {
+            final Component line = original.get(i);
+            if (font.width(line) <= DiscTooltipLines.MAX_WIDTH) {
+                if (out != null) {
+                    out.add(line);
+                }
+                continue;
+            }
+            final List<Component> wrapped = DiscTooltipLines.wrap(line, font);
+            if (wrapped.size() <= 1) {
+                // 1 行にしかならなかった場合は元の Component を残し、sub-span のスタイルを保つ。
+                if (out != null) {
+                    out.add(line);
+                }
+                continue;
+            }
+            if (out == null) {
+                out = new ArrayList<>(original.size() + 2);
+                out.addAll(original.subList(0, i));
+            }
+            out.addAll(wrapped);
         }
-        if (wrappedAny) {
+        if (out != null) {
             cir.setReturnValue(out);
         }
     }

@@ -17,9 +17,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -55,6 +61,15 @@ public final class JacketCache {
     private static final long MAX_IMAGE_PIXELS = 4096L * 4096L;
     /** メモリに保持する texture の上限枚数 (LRU で追い出す)。 */
     private static final int IN_MEMORY_MAX = 48;
+    /**
+     * texture へ渡す前に長辺をここへ収める。表示枠は 96 GUI 単位で、GUI スケール 4 で 384 物理 px になる。
+     * それ以上の解像度は VRAM の無駄なので、GUI スケール 4 までは拡大表示にならない大きさにする。
+     */
+    static final int MAX_TEXTURE_DIM = 384;
+    /** 保持する texture の総ピクセル予算 (48 枚 × 384×384 でも上限を超えない)。 */
+    private static final long MAX_TOTAL_PIXELS = 48L * MAX_TEXTURE_DIM * MAX_TEXTURE_DIM;
+    /** 失敗した URL を再試行しない時間。一時的な回線障害で恒久的に出なくなるのを防ぐ。 */
+    static final long FAILED_TTL_MS = 60_000L;
     /** on-disk キャッシュの合計サイズ上限。 */
     private static final long DISK_CACHE_MAX_BYTES = 32L * 1024L * 1024L;
     private static final int CONNECT_TIMEOUT_MS = 4000;
@@ -63,36 +78,70 @@ public final class JacketCache {
     private static final int MAX_REDIRECTS = 5;
     private static final String CACHE_DIR = "mdm_jacket_cache";
 
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(2, runnable -> {
-        final Thread t = new Thread(runnable, "music_disc_maker-jacket");
-        t.setDaemon(true);
-        return t;
-    });
+    // キューは有界にする (無制限だと巨大な生バイト列を持つ要求が滞留し得る)。飽和時は FAILED にせず再試行可能にする。
+    private static final ExecutorService POOL = new ThreadPoolExecutor(2, 2, 60L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(64), runnable -> {
+                final Thread t = new Thread(runnable, "music_disc_maker-jacket");
+                t.setDaemon(true);
+                return t;
+            });
 
     // 登録済み texture (アクセス順 LRU)。render スレッドからのみ触る。
     private static final LinkedHashMap<String, Jacket> READY =
             new LinkedHashMap<>(16, 0.75F, true);
+    // URL → texture の高速参照 (render スレッド専用)。ヒット時はハッシュ計算も URI 解析もしない。
+    // READY から追い出されたら同時に除く。
+    private static final LinkedHashMap<String, Jacket> READY_BY_URL =
+            new LinkedHashMap<>(16, 0.75F, true);
+    // READY の総ピクセル数 (render スレッド)。
+    private static long readyPixels;
     // DL 中の URL ハッシュ (再要求のスパムを防ぐ)。load 完了/失敗で除かれるので同時実行数で有界。
     private static final Set<String> PENDING = ConcurrentHashMap.newKeySet();
-    /** 恒久失敗の URL ハッシュ。FIFO で上限を設け、セッション中の単調増加を防ぐ。 */
+    /** 失敗した URL ハッシュ → 失敗時刻 (ms)。FIFO で上限を設け、TTL 経過後は再試行可能にする。 */
     private static final int FAILED_MAX = 512;
-    private static final Set<String> FAILED = Collections.synchronizedSet(
-            Collections.newSetFromMap(new LinkedHashMap<String, Boolean>(64, 0.75F, false) {
+    private static final Map<String, Long> FAILED = Collections.synchronizedMap(
+            new LinkedHashMap<String, Long>(64, 0.75F, false) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
                     return size() > FAILED_MAX;
                 }
-            }));
+            });
 
     private JacketCache() {
     }
 
     /** 準備済みジャケット: texture の場所と元画像サイズ (アスペクト比の維持に使う)。 */
     //? if >=1.21.11 {
-    public record Jacket(Identifier texture, int width, int height) {
+    public static final class Jacket {
+        private final Identifier texture;
+        Jacket(Identifier texture, int width, int height, String hash) {
+            this.texture = texture; this.width = width; this.height = height; this.hash = hash;
+        }
+        Jacket(Identifier texture, int width, int height) { this(texture, width, height, null); }
+        public Identifier texture() { return texture; }
     //?} else {
-    /*public record Jacket(ResourceLocation texture, int width, int height) {
+    /*public static final class Jacket {
+        private final ResourceLocation texture;
+        Jacket(ResourceLocation texture, int width, int height, String hash) {
+            this.texture = texture; this.width = width; this.height = height; this.hash = hash;
+        }
+        Jacket(ResourceLocation texture, int width, int height) { this(texture, width, height, null); }
+        public ResourceLocation texture() { return texture; }
     *///?}
+        private final int width;
+        private final int height;
+        /** READY の鍵。URL ヒット時に READY 側の LRU アクセス順だけを更新するために保持する。 */
+        final String hash;
+        public int width() { return width; }
+        public int height() { return height; }
+        @Override public boolean equals(Object other) {
+            return other instanceof Jacket that && width == that.width && height == that.height
+                    && java.util.Objects.equals(texture, that.texture);
+        }
+        @Override public int hashCode() { return java.util.Objects.hash(texture, width, height); }
+        @Override public String toString() {
+            return "Jacket[texture=" + texture + ", width=" + width + ", height=" + height + "]";
+        }
     }
 
     /**
@@ -100,19 +149,38 @@ public final class JacketCache {
      * (準備できたら次フレーム以降で non-null になる)。render スレッドから呼ぶこと。
      */
     public static Jacket get(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        // 準備済みならハッシュも URI 解析もせず即返す (ツールチップ表示中は毎フレーム呼ばれる)。
+        final Jacket byUrl = READY_BY_URL.get(url);
+        if (byUrl != null) {
+            // READY 側の LRU アクセス順も更新する (保持している hash で引くので再計算はしない)。
+            // これがないと READY_BY_URL 経由の参照が数えられず、よく見る画像から追い出される。
+            if (byUrl.hash != null) {
+                READY.get(byUrl.hash);
+            }
+            return byUrl;
+        }
         // render スレッド: DNS を伴わない安価な scheme チェックのみ (完全なガードは loadAsync で off-thread)。
-        if (url == null || url.isBlank() || !isHttpsScheme(url)) {
+        if (!isHttpsScheme(url)) {
             return null;
         }
         final String hash = hash(url);
         final Jacket ready = READY.get(hash); // LRU: get がアクセス順を更新
         if (ready != null) {
+            READY_BY_URL.put(url, ready);
             return ready;
         }
-        if (FAILED.contains(hash) || !PENDING.add(hash)) {
-            return null; // 失敗確定 or DL 中
+        if (isFreshFailure(hash) || !PENDING.add(hash)) {
+            return null; // 直近失敗 or DL 中
         }
-        POOL.submit(() -> loadAsync(url, hash));
+        try {
+            POOL.submit(() -> loadAsync(url, hash));
+        } catch (final RejectedExecutionException ex) {
+            // キュー飽和: 失敗として記録せず、後で再試行できるようにする。
+            PENDING.remove(hash);
+        }
         return null;
     }
 
@@ -130,14 +198,9 @@ public final class JacketCache {
         return UrlGuard.inspect(url) == UrlGuard.Reason.OK;
     }
 
-    /** scheme が https か (DNS を伴わない安価な判定・render スレッド安全)。 */
-    private static boolean isHttpsScheme(String url) {
-        try {
-            final String scheme = URI.create(url).getScheme();
-            return scheme != null && scheme.equalsIgnoreCase("https");
-        } catch (final RuntimeException ex) {
-            return false;
-        }
+    /** scheme が https か (DNS を伴わない安価な判定・render スレッド安全)。厳密検証は off-thread 側で行う。 */
+    static boolean isHttpsScheme(String url) {
+        return url != null && url.length() >= 8 && url.regionMatches(true, 0, "https://", 0, 8);
     }
 
     private static void loadAsync(String url, String hash) {
@@ -178,7 +241,7 @@ public final class JacketCache {
                 image = NativeImage.read(in);
             }
             // texture 登録は render スレッドで行う (off-thread 登録は OpenGL 破壊のバグ源)。
-            Minecraft.getInstance().execute(() -> register(hash, image));
+            Minecraft.getInstance().execute(() -> register(hash, image, url));
         } catch (final Throwable t) {
             //? if >=1.21.11 {
             MusicDiscMaker.LOGGER.debug("Failed to fetch jacket image ({}): {}", url, t.toString());
@@ -191,7 +254,7 @@ public final class JacketCache {
         }
     }
 
-    private static void register(String hash, NativeImage image) {
+    private static void register(String hash, NativeImage image, String url) {
         try {
             final int w = image.getWidth();
             final int h = image.getHeight();
@@ -210,7 +273,10 @@ public final class JacketCache {
             //?} else {
             /*Minecraft.getInstance().getTextureManager().register(rl, new DynamicTexture(image));
             *///?}
-            READY.put(hash, new Jacket(rl, w, h));
+            final Jacket jacket = new Jacket(rl, w, h, hash);
+            READY.put(hash, jacket);
+            READY_BY_URL.put(url, jacket);
+            readyPixels += (long) w * h;
             evictIfNeeded();
         } catch (final Throwable t) {
             image.close();
@@ -220,19 +286,24 @@ public final class JacketCache {
         }
     }
 
-    /** LRU: 上限を超えたら最古の texture を解放する (render スレッド)。 */
+    /** LRU: 枚数上限・総ピクセル予算を超えたら最古の texture を解放する (render スレッド)。 */
     private static void evictIfNeeded() {
-        while (READY.size() > IN_MEMORY_MAX) {
+        // 最後の 1 枚は予算超過でも残す。単体で予算を超える画像 (ImageIO フォールバックの PNG 等) を
+        // 登録直後に自身で追い出すと、毎フレーム再ロードの無限ループになる。
+        while (READY.size() > 1 && (READY.size() > IN_MEMORY_MAX || readyPixels > MAX_TOTAL_PIXELS)) {
             final var it = READY.entrySet().iterator();
             if (!it.hasNext()) {
                 break;
             }
+            final Jacket evicted = it.next().getValue();
             //? if >=1.21.11 {
-            final Identifier oldest = it.next().getValue().texture();
+            final Identifier oldest = evicted.texture();
             //?} else {
-            /*final ResourceLocation oldest = it.next().getValue().texture();
+            /*final ResourceLocation oldest = evicted.texture();
             *///?}
             it.remove();
+            readyPixels -= (long) evicted.width() * evicted.height();
+            READY_BY_URL.values().removeIf(jacket -> jacket == evicted);
             try {
                 Minecraft.getInstance().getTextureManager().release(oldest);
             } catch (final Throwable ignored) {
@@ -242,8 +313,28 @@ public final class JacketCache {
     }
 
     private static void markFailed(String hash) {
-        FAILED.add(hash);
+        FAILED.put(hash, System.currentTimeMillis());
         PENDING.remove(hash);
+    }
+
+    /** 直近 {@link #FAILED_TTL_MS} 以内の失敗か。期限切れの記録は落として再試行可能にする。 */
+    private static boolean isFreshFailure(String hash) {
+        synchronized (FAILED) {
+            final Long failedAt = FAILED.get(hash);
+            if (failedAt == null) {
+                return false;
+            }
+            if (isFreshFailure(failedAt, System.currentTimeMillis())) {
+                return true;
+            }
+            FAILED.remove(hash);
+            return false;
+        }
+    }
+
+    /** 失敗時刻から {@link #FAILED_TTL_MS} 未満か (境界含まず)。 */
+    static boolean isFreshFailure(long failedAtMs, long nowMs) {
+        return nowMs - failedAtMs < FAILED_TTL_MS;
     }
 
     /** PNG 署名 (89 50 4E 47 0D 0A 1A 0A)。 */
@@ -264,7 +355,8 @@ public final class JacketCache {
         if (decoded == null && isPng(bytes)) {
             return bytes;
         }
-        final java.awt.image.BufferedImage img = decoded == null ? null : JacketBars.trim(decoded);
+        final java.awt.image.BufferedImage img = decoded == null ? null
+                : downscaleToFit(JacketBars.trim(decoded));
         if (img == decoded && isPng(bytes)) {
             return bytes;
         }
@@ -288,6 +380,43 @@ public final class JacketCache {
             *///?}
         }
         return out.toByteArray();
+    }
+
+    /**
+     * 長辺が {@link #MAX_TEXTURE_DIM} を超える画像を、アスペクト比を保って縮小する。収まる画像はそのまま返す。
+     * 1 回のバイリニアで大きく縮めると間引きになって粗くなるため、半分ずつ縮めてから最後に目標寸法へ合わせる。
+     */
+    static BufferedImage downscaleToFit(BufferedImage img) {
+        final int w = img.getWidth();
+        final int h = img.getHeight();
+        final int longest = Math.max(w, h);
+        if (longest <= MAX_TEXTURE_DIM) {
+            return img;
+        }
+        final double scale = (double) MAX_TEXTURE_DIM / longest;
+        final int nw = Math.max(1, (int) Math.round(w * scale));
+        final int nh = Math.max(1, (int) Math.round(h * scale));
+        BufferedImage cur = img;
+        int cw = w;
+        int ch = h;
+        while (cw / 2 >= nw && ch / 2 >= nh) {
+            cw /= 2;
+            ch /= 2;
+            cur = resample(cur, cw, ch);
+        }
+        return cw == nw && ch == nh ? cur : resample(cur, nw, nh);
+    }
+
+    private static BufferedImage resample(BufferedImage src, int nw, int nh) {
+        final BufferedImage out = new BufferedImage(nw, nh, BufferedImage.TYPE_INT_ARGB);
+        final Graphics2D g = out.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(src, 0, 0, nw, nh, null);
+        } finally {
+            g.dispose();
+        }
+        return out;
     }
 
     /**

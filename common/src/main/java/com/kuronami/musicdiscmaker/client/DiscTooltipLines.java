@@ -60,34 +60,43 @@ public final class DiscTooltipLines {
         }
         final JacketClientTooltip jacket = (JacketClientTooltip) components.get(at);
         // 行は描画用の文字 (§ の書式記号を除いたもの) なので、名前も同じ形にして数える。
-        final int name = letters(text(jacket.name().getVisualOrderText()));
-        final List<ClientTooltipComponent> out = new ArrayList<>(components);
-        out.remove(at);
+        final int name = countLetters(jacket.name().getVisualOrderText());
+        // ジャケットを外したリストでの走査を、コピーせず元のリスト上でジャケットを読み飛ばして行う。
+        // after はジャケットを除いた座標での「名前の行の後ろ」の位置。
         int seen = 0;
         int after = 0;
-        while (after < out.size() && seen < name
-                && out.get(after) instanceof com.kuronami.musicdiscmaker.mixin.ClientTextTooltipAccessor line) {
-            seen += letters(text(line.mdm$text()));
-            after++;
+        for (int i = 0; i < components.size(); i++) {
+            if (i == at) {
+                continue;
+            }
+            if (seen >= name) {
+                break;
+            }
+            if (components.get(i) instanceof com.kuronami.musicdiscmaker.mixin.ClientTextTooltipAccessor line) {
+                seen += countLetters(line.mdm$text());
+                after++;
+            } else {
+                break;
+            }
         }
         if (after == at) {
             return components;
         }
+        final List<ClientTooltipComponent> out = new ArrayList<>(components);
+        out.remove(at);
         out.add(Math.max(1, after), jacket);
         return out;
     }
 
-    /** 空白を除いた文字数 (折り返しで行末の空白が落ちても数が合うように)。 */
-    private static int letters(String s) {
-        return (int) s.codePoints().filter(cp -> !Character.isWhitespace(cp)).count();
-    }
-
-    private static String text(FormattedCharSequence sequence) {
-        final StringBuilder out = new StringBuilder();
+    /** 空白を除いた文字数 (折り返しで行末の空白が落ちても数が合うように)。文字列を作らず直接数える。 */
+    static int countLetters(FormattedCharSequence sequence) {
+        final int[] count = {0};
         sequence.accept((index, style, codePoint) -> {
-            out.appendCodePoint(codePoint);
+            if (!Character.isWhitespace(codePoint)) {
+                count[0]++;
+            }
             return true;
         });
-        return out.toString();
+        return count[0];
     }
 }

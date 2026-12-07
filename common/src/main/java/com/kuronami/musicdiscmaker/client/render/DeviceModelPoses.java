@@ -56,6 +56,8 @@ public final class DeviceModelPoses implements ResourceManagerReloadListener {
 
     @Override
     public void onResourceManagerReload(ResourceManager resourceManager) {
+        // このリスナーは全ローダーでリロード時に呼ばれるため、フォント幅依存のラベルキャッシュもここで捨てる。
+        DiscPedestalLayout.clearLabelCache();
         final var resource = resourceManager.getResource(RESOURCE);
         if (resource.isEmpty()) {
             current = DEFAULT;

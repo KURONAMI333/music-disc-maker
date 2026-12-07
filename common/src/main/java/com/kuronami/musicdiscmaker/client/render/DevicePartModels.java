@@ -1,7 +1,10 @@
 package com.kuronami.musicdiscmaker.client.render;
 
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 import java.util.function.Function;
 
 import com.kuronami.musicdiscmaker.MusicDiscMaker;
@@ -61,16 +64,25 @@ public final class DevicePartModels {
     }
 
     //? if >=26.1 {
+    private static final int[] NO_TINTS = new int[0];
+    // モデル単位の部品列挙キャッシュ (render スレッド専用)。モデルが差し替われば別エントリになる。
+    private static final Map<BlockStateModel, List<BlockStateModelPart>> PART_CACHE = new WeakHashMap<>();
+
     public static void submit(Part part, PoseStack poseStack, SubmitNodeCollector collector, int light) {
         final Object loaded = provider.apply(part);
         if (!(loaded instanceof BlockStateModel model)) {
             warnUnavailable(part);
             return;
         }
-        final var parts = new ArrayList<BlockStateModelPart>();
-        model.collectParts(RandomSource.create(42L), parts);
+        List<BlockStateModelPart> parts = PART_CACHE.get(model);
+        if (parts == null) {
+            final var collected = new ArrayList<BlockStateModelPart>();
+            model.collectParts(RandomSource.create(42L), collected);
+            parts = List.copyOf(collected);
+            PART_CACHE.put(model, parts);
+        }
         collector.submitBlockModel(poseStack, RenderTypes.solidMovingBlock(), parts,
-                new int[0], light, OverlayTexture.NO_OVERLAY, 0);
+                NO_TINTS, light, OverlayTexture.NO_OVERLAY, 0);
     }
     //?} elif >=1.21.11 {
     /*public static void submit(Part part, PoseStack poseStack, SubmitNodeCollector collector, int light) {

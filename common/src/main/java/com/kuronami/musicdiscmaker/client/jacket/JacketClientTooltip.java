@@ -47,16 +47,20 @@ public class JacketClientTooltip implements ClientTooltipComponent {
         return JacketCache.get(url);
     }
 
-    /** 元サイズを MAX×MAX に収めた表示サイズ [w, h]。ジャケット未準備なら null。 */
-    private int[] fittedSize() {
-        final JacketCache.Jacket j = jacket();
-        if (j == null || j.width() <= 0 || j.height() <= 0) {
-            return null;
-        }
+    private static boolean usable(JacketCache.Jacket j) {
+        return j != null && j.width() > 0 && j.height() > 0;
+    }
+
+    /** 元サイズを MAX×MAX に収めた表示幅。 */
+    private static int fittedWidth(JacketCache.Jacket j) {
         final double scale = Math.min((double) MAX / j.width(), (double) MAX / j.height());
-        final int w = Math.max(1, (int) Math.round(j.width() * scale));
-        final int h = Math.max(1, (int) Math.round(j.height() * scale));
-        return new int[] {w, h};
+        return Math.max(1, (int) Math.round(j.width() * scale));
+    }
+
+    /** 元サイズを MAX×MAX に収めた表示高さ。 */
+    private static int fittedHeight(JacketCache.Jacket j) {
+        final double scale = Math.min((double) MAX / j.width(), (double) MAX / j.height());
+        return Math.max(1, (int) Math.round(j.height() * scale));
     }
 
     @Override
@@ -65,14 +69,14 @@ public class JacketClientTooltip implements ClientTooltipComponent {
     //?} else {
     /*public int getHeight() {
     *///?}
-        final int[] fit = fittedSize();
-        return fit == null ? 0 : fit[1] + PAD * 2;
+        final JacketCache.Jacket j = jacket();
+        return usable(j) ? fittedHeight(j) + PAD * 2 : 0;
     }
 
     @Override
     public int getWidth(Font font) {
-        final int[] fit = fittedSize();
-        return fit == null ? 0 : fit[0];
+        final JacketCache.Jacket j = jacket();
+        return usable(j) ? fittedWidth(j) : 0;
     }
 
     @Override
@@ -84,19 +88,20 @@ public class JacketClientTooltip implements ClientTooltipComponent {
     /*public void renderImage(Font font, int x, int y, GuiGraphics g) {
     *///?}
         final JacketCache.Jacket j = jacket();
-        final int[] fit = fittedSize();
-        if (j == null || fit == null) {
+        if (!usable(j)) {
             return;
         }
+        final int fitW = fittedWidth(j);
+        final int fitH = fittedHeight(j);
         //? if >=1.21.11 {
-        // 全体をアスペクト比維持で fit[0]×fit[1] の枠に縮小描画する (srcWidth/Height = 元寸法)。
+        // 全体をアスペクト比維持で fitW×fitH の枠に縮小描画する (srcWidth/Height = 元寸法)。
         graphics.blit(RenderPipelines.GUI_TEXTURED, j.texture(), x, y + PAD, 0.0F, 0.0F,
-                fit[0], fit[1], j.width(), j.height(), j.width(), j.height());
+                fitW, fitH, j.width(), j.height(), j.width(), j.height());
         //?} elif >=1.21.4 {
         /*graphics.blit(RenderType::guiTextured, j.texture(), x, y + PAD,
-                0.0F, 0.0F, fit[0], fit[1], j.width(), j.height(), j.width(), j.height());
+                0.0F, 0.0F, fitW, fitH, j.width(), j.height(), j.width(), j.height());
         *///?} else {
-        /*g.blit(j.texture(), x, y + PAD, fit[0], fit[1], 0.0F, 0.0F, j.width(), j.height(), j.width(), j.height());
+        /*g.blit(j.texture(), x, y + PAD, fitW, fitH, 0.0F, 0.0F, j.width(), j.height(), j.width(), j.height());
         *///?}
     }
 }
