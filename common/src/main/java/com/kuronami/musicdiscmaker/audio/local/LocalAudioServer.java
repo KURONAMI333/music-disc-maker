@@ -32,6 +32,8 @@ public final class LocalAudioServer {
      * 受け取った直後に送るので、実際には数秒で消費される。
      */
     private static final long MISSING_NOTICE_TTL_MS = 10 * 60_000;
+    /** 認可に失敗した FETCH/CHECK を (player, hash) 単位で間引く時間。全走査の連投増幅を防ぐ。 */
+    private static final long FETCH_FAILURE_COOLDOWN_MS = 500;
     /** 上げ直しの転送が止まったまま残る時間。製作機の取込と同じ 60 秒。 */
     private static final long RESTORE_IDLE_TIMEOUT_MS = 60_000;
     /**
@@ -57,6 +59,11 @@ public final class LocalAudioServer {
             grants.values().removeIf(expiry -> expiry < now());
             if (grants.size() >= 64) grants.remove(grants.keySet().iterator().next());
             grants.put(hash, now() + 120_000);
+            Map<String, Long> failures = s.fetchFailures.get(player.getUUID());
+            if (failures != null) {
+                failures.remove(hash);
+                if (failures.isEmpty()) s.fetchFailures.remove(player.getUUID());
+            }
         }
     }
     /**
@@ -69,7 +76,11 @@ public final class LocalAudioServer {
         Long expires;
         synchronized (s) { expires = s.grants.getOrDefault(player.getUUID(), Map.of()).get(hash); }
         if (expires != null && expires >= now()) return true;
-        if (!canView(player, hash)) return false;
+        if (fetchCoolingDown(s, player.getUUID(), hash)) return false;
+        if (!canView(player, hash)) {
+            recordFetchFailure(s, player.getUUID(), hash);
+            return false;
+        }
         grant(s, player, hash);
         return true;
     }
@@ -119,7 +130,7 @@ public final class LocalAudioServer {
         }
         Upload u = new Upload(player, menu, p, be.beginLocalImport());
         s.uploads.put(player.getUUID(), u);
-        s.io.execute(() -> {
+        if (!ioTry(s, () -> {
             try {
                 s.open();
                 s.quota.check(player.getUUID(), p.hash(), p.size());
@@ -129,7 +140,7 @@ public final class LocalAudioServer {
                 if (prepared.existing() != null) complete(s, u, prepared.existing());
                 else reply(s, u, LocalAudioPayload.READY, 0);
             } catch (Throwable e) { fail(s, u, importFailure(e)); workerFailure(e); }
-        });
+        })) { s.uploads.remove(player.getUUID(), u); be.cancelLocalImport(u.makerGeneration); error(player, p, "busy"); }
     }
     private static boolean valid(Upload u) {
         return maker(u.player, u.request.containerId()) == u.menu
@@ -148,7 +159,7 @@ public final class LocalAudioServer {
                 s.restores.values().stream().anyMatch(r -> r.hash.equals(p.hash())),
                 p.hash(), p.size(), FILE_LIMIT);
         if (rejection != null) { error(player, p, rejection); return; }
-        s.io.execute(() -> {
+        if (!ioTry(s, () -> {
             try {
                 s.open();
                 if (s.store.verified(p.hash()) != null) { alreadyStored(s, p, player); return; }
@@ -170,7 +181,7 @@ public final class LocalAudioServer {
                 s.server.execute(() -> error(player, p, importFailure(e)));
                 workerFailure(e);
             }
-        });
+        })) { error(player, p, "busy"); }
     }
     /**
      * 既に store にある hash。転送せず、完了 (DONE) だけを返す。
@@ -227,7 +238,7 @@ public final class LocalAudioServer {
         s.server.execute(() -> {
             if (!connected(s, r.player) || r.cancelled) {
                 r.cancelled = true;
-                s.io.execute(() -> discardRestore(s, r));
+                ioExecute(s, () -> discardRestore(s, r));
                 return;
             }
             r.busy.set(false);
@@ -287,6 +298,31 @@ public final class LocalAudioServer {
             if (hashes == null) return false;
             Long noticed = hashes.remove(hash);
             return noticed != null && now() - noticed <= MISSING_NOTICE_TTL_MS;
+        }
+    }
+    /** 認可失敗の記録が残る (player, hash) は、全走査 (canView) を再び行わずに弾く。 */
+    private static boolean fetchCoolingDown(State s, UUID playerId, String hash) {
+        synchronized (s) {
+            Map<String, Long> failures = s.fetchFailures.get(playerId);
+            if (failures == null) return false;
+            Long until = failures.get(hash);
+            if (until == null) return false;
+            if (now() >= until) {
+                failures.remove(hash);
+                if (failures.isEmpty()) s.fetchFailures.remove(playerId);
+                return false;
+            }
+            return true;
+        }
+    }
+    private static void recordFetchFailure(State s, UUID playerId, String hash) {
+        synchronized (s) {
+            Map<String, Long> failures = s.fetchFailures.computeIfAbsent(playerId, key -> new LinkedHashMap<>());
+            final long time = now();
+            failures.values().removeIf(until -> time >= until);
+            if (!failures.containsKey(hash) && failures.size() >= 64)
+                failures.remove(failures.keySet().iterator().next());
+            failures.put(hash, time + FETCH_FAILURE_COOLDOWN_MS);
         }
     }
     private static void append(State s, LocalAudioPayload p, ServerPlayer player) {
@@ -353,7 +389,7 @@ public final class LocalAudioServer {
             if (!connected(s, u.player) || !valid(u) || u.cancelled) {
                 notifyDropped(s, u);
                 u.cancelled = true;
-                s.io.execute(() -> discard(s, u));
+                ioExecute(s, () -> discard(s, u));
                 return;
             }
             u.busy.set(false);
@@ -383,7 +419,7 @@ public final class LocalAudioServer {
                 || u.request.generation() != p.generation()) return;
         u.cancelled = true;
         u.menu.getBlockEntity().cancelLocalImport(u.makerGeneration);
-        s.io.execute(() -> discard(s, u));
+        ioExecute(s, () -> discard(s, u));
     }
     /** clientだけで再生する携帯機器は、サーバー上で本人が閲覧できる実物から許可を確認する。 */
     private static boolean canView(ServerPlayer player, String hash) {
@@ -400,7 +436,7 @@ public final class LocalAudioServer {
         if (stack.isEmpty() || depth > 4 || --budget[0] < 0) return false;
         var track = com.kuronami.musicdiscmaker.item.CustomMusicDiscItem.getTrack(stack);
         if (track.isLocal() && track.localHash().equals(hash)) return true;
-        for (var disc : com.kuronami.musicdiscmaker.item.AlbumItem.contents(stack).discs())
+        for (var disc : com.kuronami.musicdiscmaker.item.AlbumItem.contents(stack).discsView())
             if (contains(disc, hash, depth + 1, budget)) return true;
         // アルバムでない stack には null が返る (AA が無い時は常に null)。
         var albumDiscs = com.kuronami.musicdiscmaker.compat.additionaladditions.AdditionalAdditionsAlbumSupport.contents(stack);
@@ -423,14 +459,16 @@ public final class LocalAudioServer {
     /** 通知を記録した missing だけ別の name にする (wire の形は同じ)。旧 client は "missing" 以外を知らない。 */
     private static String missingName(boolean recorded) { return recorded ? "missing_restorable" : "missing"; }
     private static void fetch(State s, LocalAudioPayload p, ServerPlayer player) {
-        if (!authorized(s, player, p.hash())) { error(player, p, "missing"); return; }
+        if (!authorized(s, player, p.hash())) {
+            error(player, p, "missing"); return;
+        }
         if (s.downloads.size() >= 4 || s.downloads.values().stream().anyMatch(d -> d.player == player && d.hash.equals(p.hash()))) {
             error(player, p, "busy"); return;
         }
         Download d = new Download(player, p.hash(), UUID.randomUUID(), p.id(), p.generation());
         s.downloads.put(d.id, d);
         final boolean[] recorded = new boolean[1];
-        s.io.execute(() -> {
+        if (!ioTry(s, () -> {
             try {
                 s.open();
                 Path path = s.store.verified(d.hash);
@@ -438,18 +476,20 @@ public final class LocalAudioServer {
                 d.size = Files.size(path); d.input = Files.newInputStream(path);
                 sendData(s, d);
             } catch (Throwable e) { closeDownload(s, d); s.server.execute(() -> error(player, p, missingName(recorded[0]))); workerFailure(e); }
-        });
+        })) { s.downloads.remove(d.id); error(player, p, "busy"); }
     }
     /** A cache hit is usable only while this world's verified original still exists. */
     private static void checkCachedCopy(State s, LocalAudioPayload p, ServerPlayer player) {
-        if (!authorized(s, player, p.hash())) { error(player, p, "missing"); return; }
+        if (!authorized(s, player, p.hash())) {
+            error(player, p, "missing"); return;
+        }
         if (s.downloads.size() >= 4 || s.downloads.values().stream().anyMatch(d -> d.player == player && d.hash.equals(p.hash()))) {
             error(player, p, "busy"); return;
         }
         Download d = new Download(player, p.hash(), UUID.randomUUID(), p.id(), p.generation());
         s.downloads.put(d.id, d);
         final boolean[] recorded = new boolean[1];
-        s.io.execute(() -> {
+        if (!ioTry(s, () -> {
             try {
                 s.open();
                 Path path = s.store.verified(d.hash);
@@ -467,7 +507,7 @@ public final class LocalAudioServer {
                 s.server.execute(() -> error(player, p, missingName(recorded[0])));
                 workerFailure(e);
             }
-        });
+        })) { s.downloads.remove(d.id); error(player, p, "busy"); }
     }
     private static void next(State s, LocalAudioPayload p, ServerPlayer player) {
         Download d = s.downloads.get(p.id());
@@ -498,10 +538,17 @@ public final class LocalAudioServer {
         s.server.execute(() -> s.downloads.remove(d.id, d));
     }
     /** tickは状態だけ検査する。期限切れ・退出・menu交換のIO掃除はワーカーで行う。 */
-    public static synchronized void tick(MinecraftServer server) {
-        State s = STATES.get(server);
+    public static void tick(MinecraftServer server) {
+        final State s;
+        synchronized (LocalAudioServer.class) {
+            s = STATES.get(server);
+        }
         if (s == null) return;
-        for (Upload u : List.copyOf(s.uploads.values())) {
+        // 対象のスナップショットだけを先に取り、送信と IO 投下は class lock の外で行う。
+        final List<Upload> uploads = List.copyOf(s.uploads.values());
+        final List<Restore> restores = List.copyOf(s.restores.values());
+        final List<Download> downloads = List.copyOf(s.downloads.values());
+        for (Upload u : uploads) {
             if (!u.cancelled && (!connected(s, u.player) || !valid(u) || now() - u.touched > 60_000)) {
                 u.cancelled = true;
                 u.menu.getBlockEntity().cancelLocalImport(u.makerGeneration);
@@ -509,10 +556,10 @@ public final class LocalAudioServer {
                 // サーバー tick を止めないよう飲み込み、slot 解放は必ず進める。
                 try { error(u.player, u.request, "expired"); }
                 catch (RuntimeException ignored) { /* 送信不能でも解放は行う */ }
-                s.io.execute(() -> discard(s, u));
+                ioExecute(s, () -> discard(s, u));
             }
         }
-        for (Restore r : List.copyOf(s.restores.values())) {
+        for (Restore r : restores) {
             if (r.cancelled) continue;
             if (!connected(s, r.player) || now() - r.touched > RESTORE_IDLE_TIMEOUT_MS) {
                 r.cancelled = true;
@@ -522,13 +569,13 @@ public final class LocalAudioServer {
                     send(r.player, LocalAudioPayload.control(LocalAudioPayload.ERROR,
                             transferId == null ? r.request : transferId, 0, 0, r.hash, 0, 0, "expired"));
                 } catch (RuntimeException ignored) { /* 送信不能でも解放は行う */ }
-                s.io.execute(() -> discardRestore(s, r));
+                ioExecute(s, () -> discardRestore(s, r));
             }
         }
-        for (Download d : List.copyOf(s.downloads.values())) {
+        for (Download d : downloads) {
             if (d.closed) continue;
             if (!connected(s, d.player)) {
-                d.closed = true; s.io.execute(() -> closeDownload(s, d));
+                d.closed = true; ioExecute(s, () -> closeDownload(s, d));
             } else if (now() - d.touched > DOWNLOAD_IDLE_TIMEOUT_MS) {
                 d.closed = true;
                 // FETCH/CHECKの応答が届かなかったclientは最大300秒待っていた。
@@ -537,22 +584,35 @@ public final class LocalAudioServer {
                     send(d.player, LocalAudioPayload.control(LocalAudioPayload.ERROR, d.request, 0,
                             d.generation, d.hash, 0, 0, "download_timeout"));
                 } catch (RuntimeException ignored) { /* 通知失敗でも入力streamとdownload slotは解放する */ }
-                s.io.execute(() -> closeDownload(s, d));
+                ioExecute(s, () -> closeDownload(s, d));
             }
         }
         synchronized (s) {
             s.grants.keySet().removeIf(id -> server.getPlayerList().getPlayer(id) == null);
             s.requests.keySet().removeIf(id -> server.getPlayerList().getPlayer(id) == null);
             s.missing.keySet().removeIf(id -> server.getPlayerList().getPlayer(id) == null);
+            s.fetchFailures.keySet().removeIf(id -> server.getPlayerList().getPlayer(id) == null);
         }
         if (now() - s.lastSweep > 10_000 && s.sweeping.compareAndSet(false, true)) {
             s.lastSweep = now();
-            s.io.execute(() -> {
-                try { if (s.store != null) s.store.expire(now()); }
-                catch (IOException ignored) { /* 次のsweepで予約付きの残骸を再試行する */ }
-                finally { s.sweeping.set(false); }
-            });
+            try {
+                s.io.execute(() -> {
+                    try { if (s.store != null) s.store.expire(now()); }
+                    catch (IOException ignored) { /* 次のsweepで予約付きの残骸を再試行する */ }
+                    finally { s.sweeping.set(false); }
+                });
+            } catch (RejectedExecutionException ignored) { s.sweeping.set(false); }
         }
+    }
+    /** tick の掃除タスクの投下。停止直後に executor が閉じていたら破棄する (closeAll が掃除するため同期実行しない)。 */
+    private static void ioExecute(State s, Runnable task) {
+        try { s.io.execute(task); }
+        catch (RejectedExecutionException ignored) { /* 停止中: closeAll の掃除に任せる */ }
+    }
+    /** 停止中で受け付けられなかった時は false。呼び出し側が登録済みの状態を巻き戻す。 */
+    private static boolean ioTry(State s, Runnable task) {
+        try { s.io.execute(task); return true; }
+        catch (RejectedExecutionException ignored) { return false; }
     }
     public static synchronized void closeAll() {
         for (State s : STATES.values()) {
@@ -564,6 +624,11 @@ public final class LocalAudioServer {
                 try { if (s.store != null) s.store.close(); } catch (IOException ignored) {}
             });
             s.io.shutdown();
+            try {
+                s.io.awaitTermination(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
         STATES.clear();
     }
@@ -607,6 +672,8 @@ public final class LocalAudioServer {
         final Map<UUID, Long> requests = new HashMap<>();
         /** 「原本が無い」と答えた hash (player → hash → 時刻)。上げ直しの可否はこの記録で決める。 */
         final Map<UUID, Map<String, Long>> missing = new HashMap<>();
+        /** 認可に失敗した FETCH/CHECK のクールダウン期限 (player → hash → 期限)。 */
+        final Map<UUID, Map<String, Long>> fetchFailures = new HashMap<>();
         final AtomicBoolean sweeping = new AtomicBoolean();
         long lastSweep;
         LocalAudioStore store; LocalAudioQuota quota;

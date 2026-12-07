@@ -87,9 +87,16 @@ public final class ModNetwork {
         if (!player.level().isLoaded(pos) || player.distanceToSqr(Vec3.atCenterOf(pos)) > MAX_REACH_SQR) {
             return;
         }
-        if (player.level().getBlockEntity(pos) instanceof MusicDiscMakerBlockEntity maker) {
-            maker.setCurrentUrl(payload.url()); // setCurrentUrl が DiscFabrication.process を呼ぶ
+        if (!(player.level().getBlockEntity(pos) instanceof MusicDiscMakerBlockEntity maker)) {
+            return;
         }
+        if (player.isSpectator()
+                || !(player.containerMenu instanceof com.kuronami.musicdiscmaker.menu.MusicDiscMakerMenu menu)
+                || !menu.stillValid(player)
+                || menu.getBlockEntity() != maker) {
+            return;
+        }
+        maker.setCurrentUrl(payload.url()); // setCurrentUrl が DiscFabrication.process を呼ぶ
     }
 
     /**
@@ -203,6 +210,7 @@ public final class ModNetwork {
     }
 
     public static void handleConfigureJukebox(ConfigureJukeboxPayload payload, ServerPlayer player) {
+        if (player.isSpectator()) return;
         if (opensMountedJukebox(player)) {
             final GoldenJukeboxBlockEntity mounted = mountedJukebox(player);
             if (mounted == null) return;
@@ -247,6 +255,7 @@ public final class ModNetwork {
     }
 
     public static void handleSeekJukebox(SeekJukeboxPayload payload, ServerPlayer player) {
+        if (player.isSpectator()) return;
         if (opensMountedJukebox(player)) {
             final GoldenJukeboxBlockEntity mounted = mountedJukebox(player);
             if (mounted != null) mounted.seekTo(payload.offsetMs());

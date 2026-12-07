@@ -508,7 +508,11 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
      * song を先に見ると実尺 95 秒のトラックがバケットの 120 秒として表示される。
      */
     public long trackDurationMs() {
-        final CustomTrackData t = currentTrack();
+        return trackDurationMs(currentTrack());
+    }
+
+    /** tick 内で解決済みの {@code currentTrack()} を渡す版。再解決しない。 */
+    private long trackDurationMs(CustomTrackData t) {
         if (t != null) {
             return t.durationMs();
         }
@@ -1505,7 +1509,9 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
                 resumePlaybackAfterLoad();
             }
         }
-        if (isMdmAlbum() && !isPaused() && startMillis > 0L && currentMdmTrackFinished()) {
+        // tick 内の現在曲はここで 1 回だけ解決し、各分岐と尺判定へ渡す (再解決しない)。
+        final CustomTrackData current = currentTrack();
+        if (isMdmAlbum() && !isPaused() && startMillis > 0L && currentMdmTrackFinished(current)) {
             advanceMdmAlbum();
             refreshRedstoneSignal();
             return;
@@ -1514,7 +1520,7 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
         if (mount == null) songPlayer.tick(level, getBlockState());
         // 載せた BE は songPlayer を鳴らさない。バニラ盤の終わりは下の尺の判定で拾う。
         if (mount == null && !isMdmAlbum() && getAlbumTrack() < 0
-                && currentTrack() == null && cursor.state() == PlaybackCursor.State.PLAYING
+                && current == null && cursor.state() == PlaybackCursor.State.PLAYING
                 && !songPlayer.isPlaying()) {
             // Standalone vanilla media has no custom wall-clock track. Its authoritative
             // JukeboxSongPlayer reaching EOF is the natural terminal event.
@@ -1523,18 +1529,18 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
             refreshRedstoneSignal();
             return;
         }
-        if (getAlbumTrack() >= 0 && !isPaused() && startMillis > 0L && currentAlbumTrackFinished()) {
+        if (getAlbumTrack() >= 0 && !isPaused() && startMillis > 0L && currentAlbumTrackFinished(current)) {
             advanceAlbumTrack();
             refreshRedstoneSignal();
             return;
         }
         //?}
         if (startMillis > 0L && !isPaused()) {
-            final CustomTrackData track = currentTrack();
+            final CustomTrackData track = current;
             // MDM のアルバムは上の分岐が次の曲へ進める。いちばん遅い client を待っている間に、ここで
             // 1曲の盤として止めない。
             if (getAlbumTrack() < 0 && !isMdmAlbum()) {
-                final long baseDuration = trackDurationMs();
+                final long baseDuration = trackDurationMs(track);
                 final long duration = baseDuration > 0L && mount != null && track == null
                         ? baseDuration + MOUNTED_VANILLA_END_GRACE_MS : baseDuration;
                 // 1曲リピートで頭へ戻る時も、止める時も、いちばん遅い client が鳴り終わるまで待つ。止めた直後に
@@ -1571,22 +1577,20 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
         if (mount == null) SpeakerPlayback.tick(this);
     }
 
-    private boolean currentMdmTrackFinished() {
-        final CustomTrackData track = currentTrack();
+    private boolean currentMdmTrackFinished(CustomTrackData track) {
         if (track != null) {
             return PlaylistPlayback.finished(playbackTimeMs() - startMillis - naturalAdvanceGraceMs(),
                     track.durationMs(), track.radio());
         }
         // アルバムの中のバニラ・他 MOD の盤は曲尺で次へ送る。下の単曲の終わりの判定 (同じ尺) より先に
         // ここで拾わないと、アルバムが次の盤へ進まずに止まる。
-        final long duration = trackDurationMs();
+        final long duration = trackDurationMs(track);
         return duration > 0L && playbackTimeMs() - startMillis
                 >= duration + (mount != null ? MOUNTED_VANILLA_END_GRACE_MS : 0L);
     }
 
     //? if >=1.21 {
-    private boolean currentAlbumTrackFinished() {
-        final CustomTrackData track = currentTrack();
+    private boolean currentAlbumTrackFinished(CustomTrackData track) {
         if (track != null && track.radio()) {
             return false;
         }
@@ -1595,7 +1599,7 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
             return playbackTimeMs() - startMillis >= dur + naturalAdvanceGraceMs();
         }
         if (mount != null) {
-            final long vanillaDuration = trackDurationMs();
+            final long vanillaDuration = trackDurationMs(track);
             return vanillaDuration > 0L
                     && playbackTimeMs() - startMillis >= vanillaDuration + MOUNTED_VANILLA_END_GRACE_MS;
         }

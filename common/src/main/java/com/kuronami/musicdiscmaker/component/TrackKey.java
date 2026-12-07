@@ -1,8 +1,10 @@
 package com.kuronami.musicdiscmaker.component;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * 曲名+アーティストを正規化して disc の texture variant を決める。
@@ -25,8 +27,18 @@ public final class TrackKey {
      * 毎フレーム・毎quad呼ばれるため、正規化 (replaceAll) をそこで回さない。
      */
     private static final int INDEX_CACHE_LIMIT = 2048;
-    private static final Map<CustomTrackData, Integer> VARIANT_INDEX_CACHE = new ConcurrentHashMap<>();
-    private static final Map<CustomTrackData, Integer> DYE_INDEX_CACHE = new ConcurrentHashMap<>();
+    private static final Map<CustomTrackData, Integer> VARIANT_INDEX_CACHE = newLruCache();
+    private static final Map<CustomTrackData, Integer> DYE_INDEX_CACHE = newLruCache();
+
+    /** 上限超過時は古いエントリから順に落とすアクセス順 LRU (上限 {@link #INDEX_CACHE_LIMIT})。 */
+    private static Map<CustomTrackData, Integer> newLruCache() {
+        return Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<CustomTrackData, Integer> eldest) {
+                return size() > INDEX_CACHE_LIMIT;
+            }
+        });
+    }
 
     private TrackKey() {
     }
@@ -60,9 +72,6 @@ public final class TrackKey {
     }
 
     private static void remember(Map<CustomTrackData, Integer> cache, CustomTrackData track, int index) {
-        if (cache.size() >= INDEX_CACHE_LIMIT) {
-            cache.clear();
-        }
         cache.put(track, index);
     }
 
@@ -97,19 +106,23 @@ public final class TrackKey {
         return Math.floorMod(key.hashCode(), variants);
     }
 
+    private static final Pattern PAREN_PATTERN = Pattern.compile("\\([^)]*\\)");
+    private static final Pattern BRACKET_PATTERN = Pattern.compile("\\[[^\\]]*\\]");
+    private static final Pattern BRACE_PATTERN = Pattern.compile("\\{[^}]*\\}");
+    private static final Pattern NOISE_WORD_PATTERN = Pattern.compile(
+            "\\b(official|video|audio|lyrics?|lyric|visualizer|mv|hd|hq|4k|8k|remaster(ed)?|feat|ft|prod|explicit|topic)\\b");
+
     static String norm(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
         String t = raw.toLowerCase(Locale.ROOT);
         // 括弧/角括弧/波括弧の中身を除去 ((Official Video) [HD] {Remix} 等)
-        t = t.replaceAll("\\([^)]*\\)", " ");
-        t = t.replaceAll("\\[[^\\]]*\\]", " ");
-        t = t.replaceAll("\\{[^}]*\\}", " ");
+        t = PAREN_PATTERN.matcher(t).replaceAll(" ");
+        t = BRACKET_PATTERN.matcher(t).replaceAll(" ");
+        t = BRACE_PATTERN.matcher(t).replaceAll(" ");
         // よくあるノイズ語
-        t = t.replaceAll(
-                "\\b(official|video|audio|lyrics?|lyric|visualizer|mv|hd|hq|4k|8k|remaster(ed)?|feat|ft|prod|explicit|topic)\\b",
-                " ");
+        t = NOISE_WORD_PATTERN.matcher(t).replaceAll(" ");
         // チャンネル接尾辞
         t = t.replace("vevo", " ");
         // 英数字 + 日本語 (ひらがな/カタカナ/漢字) 以外を全部落とす (空白も)

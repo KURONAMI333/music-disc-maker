@@ -1,6 +1,7 @@
 package com.kuronami.musicdiscmaker.component;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
@@ -200,6 +201,14 @@ public record AlbumContents(List<ItemStack> discs) {
     @Override
     public List<ItemStack> discs() {
         return copyDiscs(this);
+    }
+
+    /**
+     * コピーせず内部の盤を読み取り専用で返す。要素自体は共有するので変更してはならない。
+     * 読み取り専用の走査 (所有確認等) 専用で、編集する呼び出し側は従来の {@link #discs()} を使うこと。
+     */
+    public List<ItemStack> discsView() {
+        return Collections.unmodifiableList(discs);
     }
 
     /** 収納中の盤数。 */

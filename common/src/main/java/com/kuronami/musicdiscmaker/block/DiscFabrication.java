@@ -1,7 +1,10 @@
 package com.kuronami.musicdiscmaker.block;
 
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import com.kuronami.musicdiscmaker.MusicDiscMaker;
 import com.kuronami.musicdiscmaker.audio.LoaderHolder;
@@ -28,12 +31,19 @@ public final class DiscFabrication {
      */
     static final long RADIO_DURATION_THRESHOLD_MS = 43_200_000L;
 
-    /** URL 解決は最大 30s ブロックするので main thread から外す。 */
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(2, runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-fabricate");
-        thread.setDaemon(true);
-        return thread;
-    });
+    /** URL 解決は最大 30s ブロックするので main thread から外す。有界キューで飽和時は即失敗を返す。 */
+    private static final ExecutorService POOL = createPool();
+
+    private static ExecutorService createPool() {
+        final ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(32), runnable -> {
+                    final Thread thread = new Thread(runnable, "music_disc_maker-fabricate");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     private DiscFabrication() {
     }
@@ -74,7 +84,7 @@ public final class DiscFabrication {
 
         final long operationGeneration = be.localImportGeneration();
         be.setResolving(true);
-        POOL.submit(() -> {
+        submitResolve(() -> {
             TrackInfo resolved;
             FailureReason failure = null;
             try {
@@ -148,7 +158,30 @@ public final class DiscFabrication {
                     be.resetToNeutral(); // 1枚作ったら URL を消してニュートラルへ
                 }
             });
-        });
+        }, server, be, url, operationGeneration);
+    }
+
+    /**
+     * 解決タスクの投入。キューが満杯なら待たせず、通常の失敗遷移で返す (resolving のまま残さない)。
+     */
+    private static void submitResolve(Runnable task, MinecraftServer server, MusicDiscMakerBlockEntity be,
+            String url, long operationGeneration) {
+        try {
+            POOL.submit(task);
+        } catch (RejectedExecutionException saturated) {
+            // process() はサーバースレッド上にあるため、server.execute へ遅延せずその場で失敗へ戻す。
+            MusicDiscMaker.LOGGER.warn("URL resolution queue saturated, dropping resolution url={}", url);
+            if (be.isRemoved() || be.getLevel() == null) {
+                return;
+            }
+            be.setResolving(false);
+            if (operationGeneration != be.localImportGeneration() || !url.equals(be.getCurrentUrl())) {
+                process(be);
+                return;
+            }
+            be.clearResolvedTrack();
+            be.setResolveFailed(FailureReason.UNKNOWN);
+        }
     }
 
     /**

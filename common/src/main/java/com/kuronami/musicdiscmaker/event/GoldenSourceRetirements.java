@@ -70,14 +70,20 @@ public final class GoldenSourceRetirements extends SavedData {
     }
 
     public Set<UUID> removedAt(BlockPos position) {
-        return Set.copyOf(byPosition.getOrDefault(position.asLong(), Set.of()));
+        final Set<UUID> removed = byPosition.get(position.asLong());
+        return removed == null || removed.isEmpty() ? Set.of() : Set.copyOf(removed);
     }
 
     public Set<UUID> unclaimedAt(BlockPos position) {
-        if (!byPosition.containsKey(position.asLong())) return Set.of();
-        final Set<UUID> result = new HashSet<>(removedAt(position));
-        result.removeIf(id -> successors.containsKey(id.toString()));
-        return Set.copyOf(result);
+        final Set<UUID> removed = byPosition.get(position.asLong());
+        if (removed == null || removed.isEmpty()) return Set.of();
+        final Set<UUID> result = new HashSet<>();
+        for (UUID id : removed) {
+            if (!successors.containsKey(id.toString())) {
+                result.add(id);
+            }
+        }
+        return result.isEmpty() ? Set.of() : Set.copyOf(result);
     }
 
     /** Binds the first replacement even if some or all receivers are currently unloaded. */
@@ -87,7 +93,8 @@ public final class GoldenSourceRetirements extends SavedData {
 
     /** Includes earlier generations, so A -> B -> C still recovers receivers saved with A. */
     public Set<UUID> predecessorsOf(UUID successor) {
-        if (!predecessors.containsKey(successor)) return Set.of();
+        final Set<UUID> direct = predecessors.get(successor);
+        if (direct == null || direct.isEmpty()) return Set.of();
         final Set<UUID> result = new HashSet<>();
         final ArrayDeque<UUID> pending = new ArrayDeque<>();
         pending.add(successor);
@@ -96,7 +103,7 @@ public final class GoldenSourceRetirements extends SavedData {
                 if (!previous.equals(successor) && result.add(previous)) pending.addLast(previous);
             }
         }
-        return Set.copyOf(result);
+        return result.isEmpty() ? Set.of() : Set.copyOf(result);
     }
 
     private boolean bind(UUID retired, UUID replacement) {

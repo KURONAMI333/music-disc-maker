@@ -28,6 +28,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.AttachFace;
+import net.minecraft.world.phys.Vec3;
 
 /** 固定Speakerを持つGoldenのplayer別配送状態。server threadからだけ呼ぶ。 */
 public final class SpeakerPlayback {
@@ -217,8 +218,12 @@ public final class SpeakerPlayback {
         if (level == null) {
             return;
         }
-        final Snapshot next = snapshot(level, source);
         State state = STATES.get(source);
+        // 非再生かつ配送 state が無い盤入り金ジュークは、snapshot の解決自体を行わない。
+        if (state == null && source.playbackCursor().state() != PlaybackCursor.State.PLAYING) {
+            return;
+        }
+        final Snapshot next = snapshot(level, source);
         final Set<UUID> audience = SourcePlaybackAudienceRegistry.viewers(source);
         final Playback current = currentPlayback(source);
         final boolean playing = source.playbackCursor().state() == PlaybackCursor.State.PLAYING
@@ -304,9 +309,14 @@ public final class SpeakerPlayback {
 
     private static void reconcile(GoldenJukeboxBlockEntity source, ServerLevel level, BlockPos sourcePos,
             State state, Set<UUID> audience, long offsetMs, boolean replayEveryone, boolean setChanged) {
-        final Set<UUID> present = new HashSet<>();
         final Set<UUID> previousAudience = state.audience;
         state.audience = audience;
+        if (level.players().isEmpty()) {
+            state.listeners.clear();
+            return;
+        }
+        final Set<UUID> present = new HashSet<>();
+        final Vec3 sourceWorldPos = Services.PLATFORM.audioSourcePosition(level, sourcePos);
         // Every player in this source dimension appears here even when they track no source chunk.
         // Restricting candidates to this list preserves the existing payload dimension contract.
         for (ServerPlayer player : level.players()) {
@@ -318,7 +328,7 @@ public final class SpeakerPlayback {
                 if (setChanged || replayEveryone || newlyAddedAudience) {
                     sendSet(player, sourcePos, state.snapshot);
                 }
-                if (currentAudience || insideRetentionEnvelope(player, sourcePos, state.snapshot)) {
+                if (currentAudience || insideRetentionEnvelope(player, sourceWorldPos, state.snapshot)) {
                     present.add(id);
                     if ((replayEveryone || newlyAddedAudience) && state.playback != null) {
                         sendPlay(source, player, sourcePos, state.playback, Math.max(0L, offsetMs),
@@ -329,7 +339,7 @@ public final class SpeakerPlayback {
                 }
                 continue;
             }
-            if (!currentAudience && !audible(player, sourcePos, state.snapshot)) {
+            if (!currentAudience && !audible(player, sourceWorldPos, state.snapshot)) {
                 continue;
             }
             present.add(id);
@@ -375,7 +385,12 @@ public final class SpeakerPlayback {
     }
 
     private static boolean audible(ServerPlayer player, BlockPos sourcePos, Snapshot snapshot) {
-        if (insideSource(player, sourcePos, snapshot.range())) {
+        return audible(player, Services.PLATFORM.audioSourcePosition((ServerLevel) player.level(), sourcePos),
+                snapshot);
+    }
+
+    private static boolean audible(ServerPlayer player, Vec3 sourceWorldPos, Snapshot snapshot) {
+        if (insideSource(player, sourceWorldPos, snapshot.range())) {
             return true;
         }
         for (SpeakerEntry speaker : snapshot.speakers()) {
@@ -392,9 +407,9 @@ public final class SpeakerPlayback {
      * stepping back across the boundary does not require a second decoder load.  This must not be used to
      * start a voice: {@link #audible} remains the admission rule.
      */
-    private static boolean insideRetentionEnvelope(ServerPlayer player, BlockPos sourcePos, Snapshot snapshot) {
+    private static boolean insideRetentionEnvelope(ServerPlayer player, Vec3 sourceWorldPos, Snapshot snapshot) {
         final int retainedRange = snapshot.range() + LISTENER_RETENTION_BLOCKS;
-        if (insideSource(player, sourcePos, retainedRange)) {
+        if (insideSource(player, sourceWorldPos, retainedRange)) {
             return true;
         }
         for (SpeakerEntry speaker : snapshot.speakers()) {
@@ -432,8 +447,10 @@ public final class SpeakerPlayback {
     }
 
     private static boolean insideSource(ServerPlayer player, BlockPos pos, int range) {
-        final net.minecraft.world.phys.Vec3 world = Services.PLATFORM.audioSourcePosition(
-                (ServerLevel) player.level(), pos);
+        return insideSource(player, Services.PLATFORM.audioSourcePosition((ServerLevel) player.level(), pos), range);
+    }
+
+    private static boolean insideSource(ServerPlayer player, Vec3 world, int range) {
         final double dx = player.getX() - world.x;
         final double dy = player.getY() - world.y;
         final double dz = player.getZ() - world.z;
@@ -441,8 +458,13 @@ public final class SpeakerPlayback {
     }
 
     private static Snapshot snapshot(ServerLevel level, GoldenJukeboxBlockEntity source) {
-        final List<SpeakerEntry> speakers = new ArrayList<>();
-        for (SpeakerBlockEntity speaker : SpeakerNetwork.findLinkedSpeakers(level, source)) {
+        final Set<SpeakerBlockEntity> linked = SpeakerNetwork.findLinkedSpeakers(level, source);
+        if (linked.isEmpty()) {
+            return new Snapshot(source.getRangeBlocks(), source.getVolumePercent(), source.isDirectional(),
+                    List.of(), source.audioIdentity());
+        }
+        final List<SpeakerEntry> speakers = new ArrayList<>(linked.size());
+        for (SpeakerBlockEntity speaker : linked) {
             speakers.add(new SpeakerEntry(speaker.getBlockPos(), speaker.getVolumePercent(),
                     speaker.isMuted(), orientation(speaker.getBlockState())));
         }

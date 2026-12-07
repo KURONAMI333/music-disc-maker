@@ -37,6 +37,7 @@ public final class SpeakerNetwork {
         BY_SERVER.remove(server);
         BY_ID.remove(server);
         GoldenSourceRegistry.clear(server);
+        ActiveDiscPersistence.clear(server);
     }
 
     public static void register(SpeakerBlockEntity speaker) {
@@ -95,11 +96,19 @@ public final class SpeakerNetwork {
      */
     public static Set<SpeakerBlockEntity> findLinkedSpeakers(ServerLevel level, UUID sourceId) {
         if (sourceId == null) return Set.of();
+        return findLinkedSpeakersById(level, dimensionId(level), sourceId);
+    }
+
+    private static String dimensionId(ServerLevel level) {
         //? if >=1.21.11 {
-        final IdentityKey key = new IdentityKey(level.dimension().identifier().toString(), sourceId);
+        return level.dimension().identifier().toString();
         //?} else {
-        /*final IdentityKey key = new IdentityKey(level.dimension().location().toString(), sourceId);
+        /*return level.dimension().location().toString();
         *///?}
+    }
+
+    private static Set<SpeakerBlockEntity> findLinkedSpeakersById(ServerLevel level, String dimId, UUID sourceId) {
+        final IdentityKey key = new IdentityKey(dimId, sourceId);
         final Map<IdentityKey, Set<SpeakerBlockEntity>> byId = BY_ID.get(level.getServer());
         final Set<SpeakerBlockEntity> speakers = byId == null ? null : byId.get(key);
         if (speakers == null) return Set.of();
@@ -132,50 +141,58 @@ public final class SpeakerNetwork {
         if (owner.status() != GoldenSourceRegistry.Status.UNIQUE || owner.source() != source) {
             return Set.of();
         }
-        // Both queries return copies: upgrading a link can safely change both backing indices.
-        final Set<SpeakerBlockEntity> result = new HashSet<>(findLinkedSpeakers(level, id));
-        for (SpeakerBlockEntity candidate : findLinkedSpeakers(level, source.getBlockPos())) {
-            if (candidate.getLinkedSource().filter(link -> link.sourceId() == null).isPresent()) {
-                result.add(candidate);
-            }
-        }
+        final String dimId = dimensionId(level);
         final GoldenSourceRetirements retirements = GoldenSourceRetirements.get(level);
-        for (UUID retiredId : retirements.unclaimedAt(source.getBlockPos())) {
+        final Set<UUID> unclaimed = retirements.unclaimedAt(source.getBlockPos());
+        for (UUID retiredId : unclaimed) {
             if (GoldenSourceRegistry.lookup(level, retiredId).status() == GoldenSourceRegistry.Status.UNKNOWN) {
                 retirements.claimReplacement(retiredId, id);
             }
         }
         // Resolve revivals before gathering receivers: restoring B can break an old A -> B -> C chain.
-        final Set<UUID> unavailable = new HashSet<>();
-        for (UUID predecessor : retirements.predecessorsOf(id)) {
-            if (GoldenSourceRegistry.lookup(level, predecessor).status() != GoldenSourceRegistry.Status.UNKNOWN) {
-                unavailable.add(predecessor);
-                unavailable.addAll(retirements.predecessorsOf(predecessor));
+        // lookup は UNIQUE の predecessor を forget するが、その id は unavailable に入るため
+        // 2 回目の解決結果をこの 1 回へ寄せても集める受け手は変わらない。
+        final Set<UUID> predecessors = retirements.predecessorsOf(id);
+        final Map<IdentityKey, Set<SpeakerBlockEntity>> byId = BY_ID.get(level.getServer());
+        final Map<SpeakerLink, Set<SpeakerBlockEntity>> bySource = BY_SERVER.get(level.getServer());
+        if (unclaimed.isEmpty() && predecessors.isEmpty()
+                && (byId == null || byId.isEmpty()) && (bySource == null || bySource.isEmpty())) {
+            return Set.of();
+        }
+        // Both queries return copies: upgrading a link can safely change both backing indices.
+        final Set<SpeakerBlockEntity> result = new HashSet<>(findLinkedSpeakersById(level, dimId, id));
+        for (SpeakerBlockEntity candidate : findLinkedSpeakersByPosition(level, dimId, source.getBlockPos())) {
+            if (candidate.getLinkedSource().filter(link -> link.sourceId() == null).isPresent()) {
+                result.add(candidate);
             }
         }
-        for (UUID predecessor : retirements.predecessorsOf(id)) {
-            if (!unavailable.contains(predecessor)) {
-                result.addAll(findLinkedSpeakers(level, predecessor));
+        if (!predecessors.isEmpty()) {
+            final Set<UUID> unavailable = new HashSet<>();
+            for (UUID predecessor : predecessors) {
+                if (GoldenSourceRegistry.lookup(level, predecessor).status() != GoldenSourceRegistry.Status.UNKNOWN) {
+                    unavailable.add(predecessor);
+                    unavailable.addAll(retirements.predecessorsOf(predecessor));
+                }
+            }
+            for (UUID predecessor : predecessors) {
+                if (!unavailable.contains(predecessor)) {
+                    result.addAll(findLinkedSpeakersById(level, dimId, predecessor));
+                }
             }
         }
-        //? if >=1.21.11 {
-        final SpeakerLink current = new SpeakerLink(level.dimension().identifier().toString(),
-                source.getBlockPos().asLong(), id);
-        //?} else {
-        /*final SpeakerLink current = new SpeakerLink(level.dimension().location().toString(),
-                source.getBlockPos().asLong(), id);
-        *///?}
+        final SpeakerLink current = new SpeakerLink(dimId, source.getBlockPos().asLong(), id);
         result.forEach(speaker -> speaker.replaceLinkedSource(current));
         return Collections.unmodifiableSet(result);
     }
 
     /** 現在ロード済みで指定音源を聞くスピーカーのスナップショット。 */
     public static Set<SpeakerBlockEntity> findLinkedSpeakers(ServerLevel level, BlockPos sourcePos) {
-        //? if >=1.21.11 {
-        final SpeakerLink source = new SpeakerLink(level.dimension().identifier().toString(), sourcePos.asLong());
-        //?} else {
-        /*final SpeakerLink source = new SpeakerLink(level.dimension().location().toString(), sourcePos.asLong());
-        *///?}
+        return findLinkedSpeakersByPosition(level, dimensionId(level), sourcePos);
+    }
+
+    private static Set<SpeakerBlockEntity> findLinkedSpeakersByPosition(ServerLevel level, String dimId,
+            BlockPos sourcePos) {
+        final SpeakerLink source = new SpeakerLink(dimId, sourcePos.asLong());
         final Map<SpeakerLink, Set<SpeakerBlockEntity>> bySource = BY_SERVER.get(level.getServer());
         final Set<SpeakerBlockEntity> speakers = bySource == null ? null : bySource.get(source);
         if (speakers == null) {

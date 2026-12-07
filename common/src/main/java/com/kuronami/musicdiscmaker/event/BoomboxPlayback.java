@@ -1067,8 +1067,19 @@ public final class BoomboxPlayback {
      * @param players オンラインの player。GameTest の mock 集合も明示的に渡せる
      */
     public static void sweep(MinecraftServer server, Collection<ServerPlayer> players, long now) {
-        if (SESSIONS.values().stream().anyMatch(session -> session.placedOwner == null
-                && now - session.lastSeenMillis > STALE_MS)) {
+        if (SESSIONS.isEmpty()) {
+            return;
+        }
+        boolean staleCarried = false;
+        final Iterator<Session> detect = SESSIONS.values().iterator();
+        while (detect.hasNext()) {
+            final Session session = detect.next();
+            if (session.placedOwner == null && now - session.lastSeenMillis > STALE_MS) {
+                staleCarried = true;
+                break;
+            }
+        }
+        if (staleCarried) {
             // scan は stop/restart で SESSIONS を変更するので、iterator を作る前に行う。
             scan(players, now);
         }

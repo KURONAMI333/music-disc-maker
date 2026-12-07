@@ -222,29 +222,26 @@ player.drop(disc, false);
             ActiveDiscRegistry.start(level.dimension(), bePos, track, now);
             //? if >=1.21.2 {
             Services.NETWORK.sendToPlayer(player, PlayDiscPayload.vanilla(bePos, track, 0L));
-        }
-
-        for (final BlockPos bePos : chunk.getBlockEntitiesPos()) {
-            if (chunk.getBlockEntity(bePos) instanceof
-                    com.kuronami.musicdiscmaker.block.GoldenJukeboxBlockEntity enhanced) {
-                enhanced.resendTo(player);
-            }
-            //?} elif >=1.21.2 {
-/*            Services.NETWORK.sendToPlayer(player, PlayDiscPayload.vanilla(bePos, track, 0L));
-        }
-
-        for (final BlockPos bePos : chunk.getBlockEntitiesPos()) {
-            if (!new ChunkPos(bePos).equals(chunkPos)) continue;
-            if (chunk.getBlockEntity(bePos) instanceof
-                    com.kuronami.musicdiscmaker.block.GoldenJukeboxBlockEntity enhanced) {
-                enhanced.resendTo(player);
-            }
-            */
             //?} else {
 /*            Services.NETWORK.sendToPlayer(player, PlayDiscPayload.vanilla(bePos, track, 0L));
             */
             //?}
         }
+
+        //? if >=1.21.2 {
+        for (final BlockPos bePos : chunk.getBlockEntitiesPos()) {
+            //? if >=26.1 {
+            if (!ChunkPos.containing(bePos).equals(chunkPos)) continue;
+            //?} else {
+/*            if (!new ChunkPos(bePos).equals(chunkPos)) continue;
+            */
+            //?}
+            if (chunk.getBlockEntity(bePos) instanceof
+                    com.kuronami.musicdiscmaker.block.GoldenJukeboxBlockEntity enhanced) {
+                enhanced.resendTo(player);
+            }
+        }
+        //?}
     }
 
     /** server 停止で再生中状態を破棄 (シングルプレイのワールド退出含む)。 */

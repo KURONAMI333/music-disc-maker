@@ -54,6 +54,14 @@ public final class ActiveDiscPersistence {
         ActiveDiscRegistry.restoreFrom(dim, ActiveDiscSaveData.get(level).entries());
     }
 
+    /** server 停止時に静的参照を解放する。対象外の server では何もしない。 */
+    public static void clear(MinecraftServer target) {
+        if (server == target) {
+            server = null;
+            HYDRATED.clear();
+        }
+    }
+
     /** registry の start からの転送。server を捕まえる前は no-op。 */
     static void onStart(ResourceKey<Level> dim, BlockPos pos,
             com.kuronami.musicdiscmaker.component.CustomTrackData track, long startMillis) {
