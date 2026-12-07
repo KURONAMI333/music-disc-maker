@@ -1,8 +1,8 @@
 package com.kuronami.musicdiscmaker.client.audio;
 import java.util.concurrent.CompletableFuture;
-
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -151,11 +151,7 @@ public final class ClientPlaybackManager {
      */
     private final GoldenJukeboxFailures failures = GoldenJukeboxFailures.get();
 
-    private final ExecutorService pool = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-playback");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService pool = AudioExecutors.loader();
 
     private ClientPlaybackManager() {
         // 同時再生の上限は経路をまたいで 1 箇所で数える (OpenAL の streaming プールは 1 つ)。
@@ -280,25 +276,33 @@ public final class ClientPlaybackManager {
         }
         MusicDiscMaker.LOGGER.debug("Prefetch fired [{}] url={} remaining={}ms ticket={}",
                 pos.toShortString(), track.sourceKey(), remainingMs, ticket.id());
-        pool.submit(() -> {
-            IAudioSource source = null;
-            try {
-                if (!track.isLocal()) UrlGuard.enforce(track.url());
-                final OpenStreamResult result = com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.open(track, 0L);
-                source = result.source();
-                if (source == null) {
-                    MusicDiscMaker.LOGGER.warn("Prefetch could not open {} [{}] {}",
-                            track.sourceKey(), result.reason(), result.detail());
+        try {
+            pool.submit(() -> {
+                IAudioSource source = null;
+                try {
+                    if (!track.isLocal()) UrlGuard.enforce(track.url());
+                    final OpenStreamResult result = com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.open(track, 0L);
+                    source = result.source();
+                    if (source == null) {
+                        MusicDiscMaker.LOGGER.warn("Prefetch could not open {} [{}] {}",
+                                track.sourceKey(), result.reason(), result.detail());
+                    }
+                } catch (final Throwable t) {
+                    source = null;
+                    MusicDiscMaker.LOGGER.warn("Prefetch threw while opening {}", track.sourceKey(), t);
                 }
-            } catch (final Throwable t) {
-                source = null;
-                MusicDiscMaker.LOGGER.warn("Prefetch threw while opening {}", track.sourceKey(), t);
-            }
-            if (!prefetch.deliver(ticket, source) && source != null) {
-                MusicDiscMaker.LOGGER.debug("Prefetch discarded (no longer wanted) for {}", track.sourceKey());
-                source.close();
-            }
-        });
+                if (!prefetch.deliver(ticket, source) && source != null) {
+                    MusicDiscMaker.LOGGER.debug("Prefetch discarded (no longer wanted) for {}", track.sourceKey());
+                    source.close();
+                }
+            });
+        } catch (final RejectedExecutionException rejected) {
+            // キュー飽和で先読み自体が走らなかった場合はチケットだけ解放する。
+            // スロットが残ると同じ曲の先読みが二度と始まらず、例外が漏れると tick が落ちる。
+            prefetch.deliver(ticket, null);
+            MusicDiscMaker.LOGGER.warn("Prefetch dropped because the audio loader queue is full [{}] url={} ticket={}",
+                    pos.toShortString(), track.sourceKey(), ticket.id(), rejected);
+        }
     }
 
     public void cancelPrefetch(BlockPos pos, String reason) {
@@ -503,146 +507,164 @@ public final class ClientPlaybackManager {
             resolverCompletion.whenComplete((ignored, failure) ->
                     resolverSettled.remove(immutableExtensionId, resolverCompletion));
         }
-        pool.submit(() -> {
-            final java.util.concurrent.atomic.AtomicBoolean completionFollowsCleanupAck =
-                    new java.util.concurrent.atomic.AtomicBoolean();
-            try {
-            if (delayMs > 0L) {
+        try {
+            pool.submit(() -> {
+                final java.util.concurrent.atomic.AtomicBoolean completionFollowsCleanupAck =
+                        new java.util.concurrent.atomic.AtomicBoolean();
                 try {
-                    Thread.sleep(delayMs);
-                } catch (final InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    return;
+                if (delayMs > 0L) {
+                    try {
+                        Thread.sleep(delayMs);
+                    } catch (final InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
-            }
-            if (!sessions.isLive(immutableKey, immutableToken)) {
-                return; // 遅延中に停止/撤去/差し替えされた
-            }
-            //? if >=1.21.2 {
-            timing.beginResolve();
-            //?} elif >=1.21 {
-/*            timing.beginResolve();
-            */
-            //?} else {
-            //?}
-            // 開く位置は試行ごとに進める。待つ間も server 側の曲は進むので、配列で持つ
-            // (再試行のラムダからも書き換えるため)。
-            final long[] openOffsetMs = { startOffsetMs };
-            if (delayMs > 0L && !immutableTrack.radio() && !immutableTrack.isLocal() && immutableTrack.durationMs() > 0L) {
-                // 待っている間も server の曲は進む。ネット音源の open は要求時刻で位置を補正しないので、
-                // 待った分をここで足す (足さないと、開き直した client だけ待機時間ぶん遅れて鳴る)。
-                openOffsetMs[0] = openOffsetAt(startOffsetMs, requestedAtMs);
-            }
-            // 1 回開く本文。即時の再試行と時間を置いた再試行で同じ本文を通す (分類を 2 箇所に
-            // 書くと、片方だけ直した時に同じ失敗が経路によって別の分類になる)。
-            final java.util.function.Supplier<TransientOpenRetry.Outcome> openOnce = () -> {
-                try {
-                    // SSRF 遮断: 悪意ある disc データ (内部 IP URL) で他プレイヤーの client を踏み台にさせない
-                    if (!immutableTrack.isLocal()) UrlGuard.enforce(immutableTrack.url());
-                    final Consumer<Throwable> providerFaultSink = fault -> Minecraft.getInstance().execute(
-                            () -> fallbackAfterExtensionFailure(immutableKey, immutableToken, immutableTrack,
-                                    immutableExtensionId, PlaybackFailure.thrown(fault)));
-                    final OpenStreamResult result = immutableRegularOnly
-                            ? com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.openSynced(
-                                    immutableTrack, openOffsetMs[0], requestedAtMs)
-                            : com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.openSyncedForPlayback(
-                                    immutableTrack, openOffsetMs[0], requestedAtMs, immutableExtensionId,
-                                    immutableSourceContext, immutableSelection, providerFaultSink,
-                                    // ローカル音源・拡張なしでは session id が null (select が none)。
-                                    // その時は再生の生存だけを見る (共有音源の取得待ちの打ち切り判定にも使われる)。
-                                    () -> sessions.isLive(immutableKey, immutableToken)
-                                            && (immutableExtensionId == null
-                                                    || immutableExtensionId.equals(extensionIds.get(immutableKey))));
-                    return result.isOk()
-                            ? TransientOpenRetry.Outcome.ok(result.source())
-                            : TransientOpenRetry.Outcome.failed(
-                                    PlaybackFailure.ofReason(result.reason(), result.detail()));
-                } catch (final UrlBlockedException blocked) {
-                    return TransientOpenRetry.Outcome.failed(PlaybackFailure.blocked(blocked.reason()));
-                } catch (final PlaybackSessionRegistry.CleanupIncompleteException cleanup) {
-                    // Never turn an unacknowledged AV cleanup into a regular retry or a second voice.
-                    completionFollowsCleanupAck.set(true);
-                    cleanup.cleanupAcknowledged().whenComplete((ignored, cleanupFailure) -> {
-                        if (cleanupFailure == null) resolverCompletion.complete(null);
-                        else resolverCompletion.completeExceptionally(cleanupFailure);
-                    });
-                    return TransientOpenRetry.Outcome.failed(PlaybackFailure.thrown(cleanup));
-                } catch (final Throwable t) {
-                    return TransientOpenRetry.Outcome.failed(PlaybackFailure.thrown(t));
+                if (!sessions.isLive(immutableKey, immutableToken)) {
+                    return; // 遅延中に停止/撤去/差し替えされた
                 }
-            };
-            // 即時の再試行 (回線の瞬断向け)。待たずに短い間隔で 2 回まで。
-            TransientOpenRetry.Outcome outcome = null;
-            for (int retry = 0; ; retry++) {
-                if (!sessions.isLive(immutableKey, immutableToken)) return;
-                outcome = openOnce.get();
-                if (outcome.isOk() || retry >= FINITE_OPEN_RETRIES || outcome.failure() == null
-                        || !FiniteOpenRetryPolicy.mayRetry(immutableTrack.radio(), immutableTrack.isLocal(),
-                                immutableSelection.selected(), immutableRegularOnly,
-                                (outcome.failure().kind() == PlaybackFailure.Kind.NETWORK
-                                        || outcome.failure().kind() == PlaybackFailure.Kind.STREAM_UNAVAILABLE))) break;
-                try {
-                    Thread.sleep(FINITE_OPEN_RETRY_DELAY_MS * (retry + 1));
-                } catch (final InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    return;
+                //? if >=1.21.2 {
+                timing.beginResolve();
+                //?} elif >=1.21 {
+    /*            timing.beginResolve();
+                */
+                //?} else {
+                //?}
+                // 開く位置は試行ごとに進める。待つ間も server 側の曲は進むので、配列で持つ
+                // (再試行のラムダからも書き換えるため)。
+                final long[] openOffsetMs = { startOffsetMs };
+                if (delayMs > 0L && !immutableTrack.radio() && !immutableTrack.isLocal() && immutableTrack.durationMs() > 0L) {
+                    // 待っている間も server の曲は進む。ネット音源の open は要求時刻で位置を補正しないので、
+                    // 待った分をここで足す (足さないと、開き直した client だけ待機時間ぶん遅れて鳴る)。
+                    openOffsetMs[0] = openOffsetAt(startOffsetMs, requestedAtMs);
                 }
-                if (!sessions.isLive(immutableKey, immutableToken)) return;
-                openOffsetMs[0] = openOffsetAt(startOffsetMs, requestedAtMs);
-                if (immutableTrack.durationMs() > 0L && openOffsetMs[0] >= immutableTrack.durationMs()) break;
-            }
-            // それでも駄目なら、時間を置いて開き直す。bot 判定は同じ URL でも時機と visitorId で
-            // 結果が変わるので、1 回の失敗で確定させない。待つ間に盤が抜かれた・別の曲へ
-            // 差し替えられたら止める (待つ・止めるの判断は TransientOpenRetry 側に閉じてある)。
-            if (!outcome.isOk() && !pastTrackEnd(immutableTrack, startOffsetMs, requestedAtMs)
-                    && FiniteOpenRetryPolicy.mayRetry(immutableTrack.radio(), immutableTrack.isLocal(),
-                            immutableSelection.selected(), immutableRegularOnly,
-                            TransientOpenRetry.isTransient(outcome.failure(), immutableTrack.url()))) {
-                outcome = TransientOpenRetry.run(SLOW_OPEN_RETRY, MONOTONIC_MS, SLEEPER,
-                        () -> sessions.isLive(immutableKey, immutableToken)
-                                && !pastTrackEnd(immutableTrack, startOffsetMs, requestedAtMs),
-                        immutableTrack.url(), outcome,
-                        () -> {
-                            openOffsetMs[0] = openOffsetAt(startOffsetMs, requestedAtMs);
-                            return openOnce.get();
+                // 1 回開く本文。即時の再試行と時間を置いた再試行で同じ本文を通す (分類を 2 箇所に
+                // 書くと、片方だけ直した時に同じ失敗が経路によって別の分類になる)。
+                final java.util.function.Supplier<TransientOpenRetry.Outcome> openOnce = () -> {
+                    try {
+                        // SSRF 遮断: 悪意ある disc データ (内部 IP URL) で他プレイヤーの client を踏み台にさせない
+                        if (!immutableTrack.isLocal()) UrlGuard.enforce(immutableTrack.url());
+                        final Consumer<Throwable> providerFaultSink = fault -> Minecraft.getInstance().execute(
+                                () -> fallbackAfterExtensionFailure(immutableKey, immutableToken, immutableTrack,
+                                        immutableExtensionId, PlaybackFailure.thrown(fault)));
+                        final OpenStreamResult result = immutableRegularOnly
+                                ? com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.openSynced(
+                                        immutableTrack, openOffsetMs[0], requestedAtMs)
+                                : com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.openSyncedForPlayback(
+                                        immutableTrack, openOffsetMs[0], requestedAtMs, immutableExtensionId,
+                                        immutableSourceContext, immutableSelection, providerFaultSink,
+                                        // ローカル音源・拡張なしでは session id が null (select が none)。
+                                        // その時は再生の生存だけを見る (共有音源の取得待ちの打ち切り判定にも使われる)。
+                                        () -> sessions.isLive(immutableKey, immutableToken)
+                                                && (immutableExtensionId == null
+                                                        || immutableExtensionId.equals(extensionIds.get(immutableKey))));
+                        return result.isOk()
+                                ? TransientOpenRetry.Outcome.ok(result.source())
+                                : TransientOpenRetry.Outcome.failed(
+                                        PlaybackFailure.ofReason(result.reason(), result.detail()));
+                    } catch (final UrlBlockedException blocked) {
+                        return TransientOpenRetry.Outcome.failed(PlaybackFailure.blocked(blocked.reason()));
+                    } catch (final PlaybackSessionRegistry.CleanupIncompleteException cleanup) {
+                        // Never turn an unacknowledged AV cleanup into a regular retry or a second voice.
+                        completionFollowsCleanupAck.set(true);
+                        cleanup.cleanupAcknowledged().whenComplete((ignored, cleanupFailure) -> {
+                            if (cleanupFailure == null) resolverCompletion.complete(null);
+                            else resolverCompletion.completeExceptionally(cleanupFailure);
                         });
+                        return TransientOpenRetry.Outcome.failed(PlaybackFailure.thrown(cleanup));
+                    } catch (final Throwable t) {
+                        return TransientOpenRetry.Outcome.failed(PlaybackFailure.thrown(t));
+                    }
+                };
+                // 即時の再試行 (回線の瞬断向け)。待たずに短い間隔で 2 回まで。
+                TransientOpenRetry.Outcome outcome = null;
+                for (int retry = 0; ; retry++) {
+                    if (!sessions.isLive(immutableKey, immutableToken)) return;
+                    outcome = openOnce.get();
+                    if (outcome.isOk() || retry >= FINITE_OPEN_RETRIES || outcome.failure() == null
+                            || !FiniteOpenRetryPolicy.mayRetry(immutableTrack.radio(), immutableTrack.isLocal(),
+                                    immutableSelection.selected(), immutableRegularOnly,
+                                    (outcome.failure().kind() == PlaybackFailure.Kind.NETWORK
+                                            || outcome.failure().kind() == PlaybackFailure.Kind.STREAM_UNAVAILABLE))) break;
+                    try {
+                        Thread.sleep(FINITE_OPEN_RETRY_DELAY_MS * (retry + 1));
+                    } catch (final InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    if (!sessions.isLive(immutableKey, immutableToken)) return;
+                    openOffsetMs[0] = openOffsetAt(startOffsetMs, requestedAtMs);
+                    if (immutableTrack.durationMs() > 0L && openOffsetMs[0] >= immutableTrack.durationMs()) break;
+                }
+                // それでも駄目なら、時間を置いて開き直す。bot 判定は同じ URL でも時機と visitorId で
+                // 結果が変わるので、1 回の失敗で確定させない。待つ間に盤が抜かれた・別の曲へ
+                // 差し替えられたら止める (待つ・止めるの判断は TransientOpenRetry 側に閉じてある)。
+                if (!outcome.isOk() && !pastTrackEnd(immutableTrack, startOffsetMs, requestedAtMs)
+                        && FiniteOpenRetryPolicy.mayRetry(immutableTrack.radio(), immutableTrack.isLocal(),
+                                immutableSelection.selected(), immutableRegularOnly,
+                                TransientOpenRetry.isTransient(outcome.failure(), immutableTrack.url()))) {
+                    outcome = TransientOpenRetry.run(SLOW_OPEN_RETRY, MONOTONIC_MS, SLEEPER,
+                            () -> sessions.isLive(immutableKey, immutableToken)
+                                    && !pastTrackEnd(immutableTrack, startOffsetMs, requestedAtMs),
+                            immutableTrack.url(), outcome,
+                            () -> {
+                                openOffsetMs[0] = openOffsetAt(startOffsetMs, requestedAtMs);
+                                return openOnce.get();
+                            });
+                }
+                final IAudioSource resolved = outcome.source();
+                final long actualStartMs = TrackAudioResolver.actualOffset(resolved, openOffsetMs[0]);
+                final long dedupOffsetMs = immutableTrack.isLocal() ? actualStartMs : startOffsetMs;
+                final PlaybackFailure reported = outcome.failure();
+                //? if >=1.21.2 {
+                timing.resolved();
+                //?} elif >=1.21 {
+    /*            timing.resolved();
+                */
+                //?} else {
+                //?}
+                // 失敗の届け先は「ソースを受け取った直後・main thread へ渡す前」に差す。再生スレッドは
+                // ここから数百 ms で落ちうるので、play が始まってから差していると取り落とす窓ができる
+                // (差した時点で既に壊れていれば relay がその場で流すので、順番はどちらでもよい)。
+                if (resolved != null) {
+                    final PlaybackSessionId resolvedId = PlaybackSessionRegistry.sessionIdFor(resolved).orElse(null);
+                    resolved.onPlaybackFault(broken -> Minecraft.getInstance().execute(() ->
+                            handlePlaybackFault(immutableKey, immutableToken, immutableTrack, resolvedId,
+                                    PlaybackFailure.ofReason(broken.reason(), broken.detail()))));
+                }
+                //? if >=1.21.2 {
+                Minecraft.getInstance().execute(() -> onLoaded(immutableKey, immutableTrack, actualStartMs, dedupOffsetMs, rangeBlocks,
+                        volumePercent, resolved, reported, immutableToken, timing));
+                //?} elif >=1.21 {
+    /*            Minecraft.getInstance().execute(() -> onLoaded(immutableKey, immutableTrack, actualStartMs, dedupOffsetMs, rangeBlocks,
+                        volumePercent, resolved, reported, immutableToken, timing));
+                */
+                //?} else {
+    /*            Minecraft.getInstance().execute(() -> onLoaded(
+                        immutableKey, immutableTrack, actualStartMs, dedupOffsetMs, rangeBlocks, volumePercent, resolved, reported, immutableToken));
+                */
+                //?}
+                } finally {
+                    if (!completionFollowsCleanupAck.get()) resolverCompletion.complete(null);
+                }
+            });
+        } catch (final RejectedExecutionException rejected) {
+            // キュー飽和でロード自体が走らなかった場合は開始状態を巻き戻す。
+            // resolverCompletion を完了させないと、終端待ちが永久にブロックされる。
+            if (immutableExtensionId != null) {
+                resolverSettled.remove(immutableExtensionId, resolverCompletion);
+                ExtensionSessionRetirement.removeIfSame(extensionIds, immutableKey, immutableExtensionId);
+                faultGate.remove(immutableKey, immutableExtensionId);
+                final ReloadRequest current = reloadRequests.get(immutableKey);
+                if (current != null && immutableExtensionId.equals(current.extensionId())) {
+                    reloadRequests.remove(immutableKey);
+                }
             }
-            final IAudioSource resolved = outcome.source();
-            final long actualStartMs = TrackAudioResolver.actualOffset(resolved, openOffsetMs[0]);
-            final long dedupOffsetMs = immutableTrack.isLocal() ? actualStartMs : startOffsetMs;
-            final PlaybackFailure reported = outcome.failure();
-            //? if >=1.21.2 {
-            timing.resolved();
-            //?} elif >=1.21 {
-/*            timing.resolved();
-            */
-            //?} else {
-            //?}
-            // 失敗の届け先は「ソースを受け取った直後・main thread へ渡す前」に差す。再生スレッドは
-            // ここから数百 ms で落ちうるので、play が始まってから差していると取り落とす窓ができる
-            // (差した時点で既に壊れていれば relay がその場で流すので、順番はどちらでもよい)。
-            if (resolved != null) {
-                final PlaybackSessionId resolvedId = PlaybackSessionRegistry.sessionIdFor(resolved).orElse(null);
-                resolved.onPlaybackFault(broken -> Minecraft.getInstance().execute(() ->
-                        handlePlaybackFault(immutableKey, immutableToken, immutableTrack, resolvedId,
-                                PlaybackFailure.ofReason(broken.reason(), broken.detail()))));
-            }
-            //? if >=1.21.2 {
-            Minecraft.getInstance().execute(() -> onLoaded(immutableKey, immutableTrack, actualStartMs, dedupOffsetMs, rangeBlocks,
-                    volumePercent, resolved, reported, immutableToken, timing));
-            //?} elif >=1.21 {
-/*            Minecraft.getInstance().execute(() -> onLoaded(immutableKey, immutableTrack, actualStartMs, dedupOffsetMs, rangeBlocks,
-                    volumePercent, resolved, reported, immutableToken, timing));
-            */
-            //?} else {
-/*            Minecraft.getInstance().execute(() -> onLoaded(
-                    immutableKey, immutableTrack, actualStartMs, dedupOffsetMs, rangeBlocks, volumePercent, resolved, reported, immutableToken));
-            */
-            //?}
-            } finally {
-                if (!completionFollowsCleanupAck.get()) resolverCompletion.complete(null);
-            }
-        });
+            sessions.abandon(immutableKey, immutableToken);
+            resolverCompletion.complete(null);
+            MusicDiscMaker.LOGGER.warn("Audio loader queue is full; load request dropped for {} url={}",
+                    immutableKey.toShortString(), immutableTrack.sourceKey(), rejected);
+        }
     }
 
     /**
@@ -1653,6 +1675,8 @@ public final class ClientPlaybackManager {
         recentAlbumPos = null;
         //?}
         sessions.stopAll();
+        // 所有者が消えた AV セッションもここで掃除する (旧来は呼び出し側が無く死活していた)。
+        PlaybackSessionRegistry.closeAll();
         reloadRequests.clear();
         speakerAnchors.clear();
         announced.clear();
@@ -1715,9 +1739,13 @@ public final class ClientPlaybackManager {
         // 未開始Speakerはserver Setの変更が無くても、共有枠が空いた次tickで補充する。
         // SoundEngineのtickingSounds走査中やPlaybackConcurrency.sweep中には子を追加しない。
         final ClientPlaybackManager manager = get();
-        for (BlockPos pos : java.util.List.copyOf(manager.reloadRequests.keySet())) {
-            if (manager.sessions.activeVoice(pos) instanceof SpeakerVoiceGroup group) {
-                group.retryDeferredSpeakers();
+        // reloadRequests が空の tick (vanilla 曲のみ再生中など) はコピーを作らない。
+        // ただし vanilla 側の補充と先読み判定はこの tick の別の責務なので、ここで return はしない。
+        if (!manager.reloadRequests.isEmpty()) {
+            for (BlockPos pos : java.util.List.copyOf(manager.reloadRequests.keySet())) {
+                if (manager.sessions.activeVoice(pos) instanceof SpeakerVoiceGroup group) {
+                    group.retryDeferredSpeakers();
+                }
             }
         }
         VanillaSpeakerPlayback.retryDeferredSpeakers();

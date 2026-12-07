@@ -102,6 +102,17 @@ public class LavaPlayerAudioStream implements AudioStream {
     private final IAudioSource source;
     private final AudioFormat format;
     private final byte[] scratch = new byte[8192];
+    /** 無音パディングの一括書込用ゼロ配列。 */
+    private static final byte[] ZERO_BYTES = new byte[8192];
+    /**
+     * {@link #read(int)} の戻りバッファの再利用先。
+     *
+     * <p>MC の {@code Channel.pumpBuffers} は戻りバッファを即座に OpenAL へコピーし
+     * ({@code SoundBuffer.releaseAlBuffer})、単一の Sound engine スレッドで直列に消費する。
+     * そのため次回の {@link #read(int)} まで同一バッファを使い回せる。戻り値の有効期限は
+     * 次回の {@code read()} 呼び出しまたは {@link #close()} まで。
+     */
+    private ByteBuffer readBuffer;
     /**
      * ストリームが終端に達した (read=-1) 時に一度だけ呼ばれるコールバック。ラジオの瞬断検知用
      * (再接続のトリガー)。streaming thread から呼ばれるので、実装は重い処理を別スレッドへ逃がすこと。
@@ -468,15 +479,30 @@ public class LavaPlayerAudioStream implements AudioStream {
             return;
         }
         float g = appliedGain;
-        for (int i = 0; i + 1 < len; i += 2) {
-            g += (target - g) * GAIN_SMOOTHING;
-            if (Math.abs(target - g) < GAIN_EPSILON) {
-                g = target;
+        int i = 0;
+        if (target != g) {
+            for (; i + 1 < len; i += 2) {
+                final float next = g + (target - g) * GAIN_SMOOTHING;
+                g = (next == g || Math.abs(target - next) < GAIN_EPSILON) ? target : next;
+                final short raw = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+                final int out = limit(raw / 32768.0F * g);
+                buf[i] = (byte) (out & 0xFF);
+                buf[i + 1] = (byte) ((out >> 8) & 0xFF);
+                if (g == target) {
+                    i += 2;
+                    break;
+                }
             }
-            final short raw = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
-            final int out = limit(raw / 32768.0F * g);
-            buf[i] = (byte) (out & 0xFF);
-            buf[i + 1] = (byte) ((out >> 8) & 0xFF);
+        }
+        // 収束済み (target == g) の残りは平滑計算なしの定数ゲインで処理する。
+        // 収束後は毎サンプルの g が target のままになるので数値結果は従来と一致する。
+        if (target == g) {
+            for (; i + 1 < len; i += 2) {
+                final short raw = (short) ((buf[i] & 0xFF) | (buf[i + 1] << 8));
+                final int out = limit(raw / 32768.0F * g);
+                buf[i] = (byte) (out & 0xFF);
+                buf[i + 1] = (byte) ((out >> 8) & 0xFF);
+            }
         }
         appliedGain = g;
     }
@@ -518,13 +544,21 @@ public class LavaPlayerAudioStream implements AudioStream {
      * OpenAL のキューが空になり、ソースが {@code AL_STOPPED} へ落ちる。MC はそれを
      * 「鳴り終わった」と読んで ({@code SoundEngine#tickNonPaused} の {@code isStopped()})
      * チャンネルごと捨てるので、曲は途中で無音のまま終わる。
+     *
+     * <p>戻り {@link ByteBuffer} は次回の {@code read()} 呼び出しまたは {@link #close()}
+     * まで有効。MC は戻り値を即座に OpenAL へコピーして解放するため、単一バッファを
+     * 再利用する (呼び出し側が内容を保持し続けてはいけない)。
      */
     @Override
     public ByteBuffer read(int size) {
         if (firstReadNanos == 0L) {
             firstReadNanos = System.nanoTime();
         }
-        final ByteBuffer buffer = BufferUtils.createByteBuffer(size);
+        if (readBuffer == null || readBuffer.capacity() < size) {
+            readBuffer = BufferUtils.createByteBuffer(size);
+        }
+        readBuffer.clear().limit(size);
+        final ByteBuffer buffer = readBuffer;
         while (buffer.hasRemaining()) {
             final int want = Math.min(scratch.length, buffer.remaining());
             final int fromPrebuffer = takePrebuffered(want);
@@ -608,8 +642,11 @@ public class LavaPlayerAudioStream implements AudioStream {
         if (source instanceof FanoutAudioSource.Branch branch) {
             branch.shareOutputPadding(n);
         }
-        for (int i = 0; i < n; i++) {
-            buffer.put((byte) 0);
+        int remaining = n;
+        while (remaining > 0) {
+            final int chunk = Math.min(remaining, ZERO_BYTES.length);
+            buffer.put(ZERO_BYTES, 0, chunk);
+            remaining -= chunk;
         }
         silenceBytes.addAndGet(n);
         underruns.incrementAndGet();
@@ -701,6 +738,11 @@ public class LavaPlayerAudioStream implements AudioStream {
     @Override
     public void close() {
         reportUnderruns();
-        source.close();
+        try {
+            source.close();
+        } finally {
+            this.prebuf = null;
+            this.readBuffer = null;
+        }
     }
 }

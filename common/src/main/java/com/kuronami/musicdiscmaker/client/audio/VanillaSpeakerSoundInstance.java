@@ -1,9 +1,9 @@
 package com.kuronami.musicdiscmaker.client.audio;
 
 import java.io.IOException;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import com.kuronami.musicdiscmaker.Config;
 import com.kuronami.musicdiscmaker.MusicDiscMaker;
@@ -22,11 +22,7 @@ import net.minecraft.world.phys.Vec3;
 /** One positional streaming voice for one vanilla-record Golden source. */
 public final class VanillaSpeakerSoundInstance extends AbstractTickableSoundInstance
         implements PlaybackVoice, CustomAudioStreamProvider, SoundEngineAcceptance.Engine {
-    private static final ExecutorService PREPARE = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-vanilla-speaker");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService PREPARE = AudioExecutors.loader();
     private final String soundEventId;
     private final java.util.function.LongSupplier startOffsetMs;
     private final AsyncResourceSlot<VanillaSpeakerAudioStream> streams =
@@ -41,6 +37,11 @@ public final class VanillaSpeakerSoundInstance extends AbstractTickableSoundInst
     private boolean streamPrepared;
     private boolean readyReported;
     private final FlatPlaybackGate flatGate = new FlatPlaybackGate();
+    /** channel へ最後に送った relative。未送信は null。 */
+    private Boolean lastSentRelative;
+    /** channel へ最後に送った linear attenuation。{@link #lastSentAttenuationSent} と組で使う。 */
+    private float lastSentAttenuation;
+    private boolean lastSentAttenuationSent;
 
     public VanillaSpeakerSoundInstance(String soundEventId, long startOffsetMs, DiscAnchor anchor) {
         this(soundEventId, () -> startOffsetMs, anchor,
@@ -129,10 +130,31 @@ public final class VanillaSpeakerSoundInstance extends AbstractTickableSoundInst
         this.volume = (float) Math.min(gain, 1.0D);
         final VanillaSpeakerAudioStream currentStream = streams.current();
         if (currentStream != null) currentStream.setPcmGain(this.pcmGain);
+        // channel への relative / attenuation の書き込みは値が実際に変わった時だけ行う。
+        // play 前 (engineAccepted ではなく tick でもない) は channel が無いので送らず、
+        // 未送信のまま残す。初回の tick / 受理後の applyAnchor で確実に送られる。
+        if (!tick && !engineAccepted) {
+            return;
+        }
+        final boolean rel = !directional;
+        final float att = Math.max(getVolume(), 1.0F) * effectiveRange(current);
+        final boolean relChanged = !Objects.equals(lastSentRelative, rel);
+        final boolean attChanged = !lastSentAttenuationSent
+                || Math.abs(att - lastSentAttenuation) > 1e-4F;
+        if (!relChanged && !attChanged) {
+            return;
+        }
         final SoundManager manager = Minecraft.getInstance().getSoundManager();
         if (manager instanceof SoundEngineHolder holder && holder.mdm$soundEngine() instanceof SoundEngineChannelAccess channels) {
-            channels.mdm$setRelative(this, !directional);
-            channels.mdm$updateLinearAttenuation(this, Math.max(getVolume(), 1.0F) * effectiveRange(current));
+            if (relChanged) {
+                channels.mdm$setRelative(this, rel);
+                lastSentRelative = rel;
+            }
+            if (attChanged) {
+                channels.mdm$updateLinearAttenuation(this, att);
+                lastSentAttenuation = att;
+                lastSentAttenuationSent = true;
+            }
         }
     }
 

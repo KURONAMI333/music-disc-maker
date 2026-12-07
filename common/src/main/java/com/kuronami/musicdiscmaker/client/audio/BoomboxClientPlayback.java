@@ -7,7 +7,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import com.kuronami.musicdiscmaker.Config;
@@ -145,11 +145,7 @@ public final class BoomboxClientPlayback {
     /** 同時再生上限の報告の重複抑止 (1 Hz の keep-alive でチャットを埋めない)。 */
     private static final PlaybackFailureNotices LIMIT_NOTICES = new PlaybackFailureNotices();
 
-    private static final ExecutorService POOL = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-boombox-playback");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService POOL = AudioExecutors.loader();
 
     static {
         // 同時再生の枠は金ジュークと共有する (設計上の決定 2026-09-07)。
@@ -224,33 +220,44 @@ public final class BoomboxClientPlayback {
                 Config.boomboxRange(), payload.volumePercent(), false);
         final int token = start.token();
         final long requestedAtMs = TrackAudioResolver.playbackClockMs();
-        POOL.submit(() -> {
-            IAudioSource source = null;
-            PlaybackFailure failure = null;
-            try {
-                // SSRF 遮断: 悪意ある disc データ (内部 IP URL) で他プレイヤーの client を踏み台にさせない
-                if (!track.isLocal()) UrlGuard.enforce(track.url());
-                final OpenStreamResult result =
-                        com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.openSynced(track, startOffsetMs, requestedAtMs);
-                source = result.source();
-                failure = result.isOk() ? null
-                        : PlaybackFailure.ofReason(result.reason(), result.detail());
-            } catch (final UrlBlockedException blocked) {
-                failure = PlaybackFailure.blocked(blocked.reason());
-            } catch (final Throwable t) {
-                failure = PlaybackFailure.thrown(t);
+        try {
+            POOL.submit(() -> {
+                IAudioSource source = null;
+                PlaybackFailure failure = null;
+                try {
+                    // SSRF 遮断: 悪意ある disc データ (内部 IP URL) で他プレイヤーの client を踏み台にさせない
+                    if (!track.isLocal()) UrlGuard.enforce(track.url());
+                    final OpenStreamResult result =
+                            com.kuronami.musicdiscmaker.client.audio.TrackAudioResolver.openSynced(track, startOffsetMs, requestedAtMs);
+                    source = result.source();
+                    failure = result.isOk() ? null
+                            : PlaybackFailure.ofReason(result.reason(), result.detail());
+                } catch (final UrlBlockedException blocked) {
+                    failure = PlaybackFailure.blocked(blocked.reason());
+                } catch (final Throwable t) {
+                    failure = PlaybackFailure.thrown(t);
+                }
+                final IAudioSource resolved = source;
+                final PlaybackFailure reported =
+                        resolved == null && failure == null ? PlaybackFailure.streamUnavailable() : failure;
+                if (resolved != null) {
+                    resolved.onPlaybackFault(broken -> Minecraft.getInstance().execute(
+                            () -> lateFailure(payload, token, track,
+                                    PlaybackFailure.ofReason(broken.reason(), broken.detail()))));
+                }
+                Minecraft.getInstance().execute(() -> onLoaded(payload, track, TrackAudioResolver.actualOffset(resolved, startOffsetMs), resolved,
+                        reported, token, requestedAtMs));
+            });
+        } catch (final RejectedExecutionException rejected) {
+            // キュー飽和でロード自体が走らなかった場合は開始状態を巻き戻す。
+            // PENDING が残ると次回以降の keep-alive が永久に無視され、例外を漏らすと packet 処理が落ちる。
+            PENDING.remove(id, track.sourceKey());
+            if (start.load()) {
+                SESSIONS.abandon(id, token);
             }
-            final IAudioSource resolved = source;
-            final PlaybackFailure reported =
-                    resolved == null && failure == null ? PlaybackFailure.streamUnavailable() : failure;
-            if (resolved != null) {
-                resolved.onPlaybackFault(broken -> Minecraft.getInstance().execute(
-                        () -> lateFailure(payload, token, track,
-                                PlaybackFailure.ofReason(broken.reason(), broken.detail()))));
-            }
-            Minecraft.getInstance().execute(() -> onLoaded(payload, track, TrackAudioResolver.actualOffset(resolved, startOffsetMs), resolved,
-                    reported, token, requestedAtMs));
-        });
+            com.kuronami.musicdiscmaker.MusicDiscMaker.LOGGER.warn(
+                    "Audio loader queue is full; playback request dropped for boombox {}", id, rejected);
+        }
     }
 
     private static void onLoaded(BoomboxPlayPayload payload, CustomTrackData track, long startOffsetMs,
@@ -795,11 +802,19 @@ public final class BoomboxClientPlayback {
      * @return その位置の機体が鳴っていれば true
      */
     public static boolean isPlayingAt(BlockPos pos) {
-        final Vec3 target = Vec3.atCenterOf(pos);
+        final double cx = pos.getX() + 0.5D;
+        final double cy = pos.getY() + 0.5D;
+        final double cz = pos.getZ() + 0.5D;
         for (final Playing playing : ACTIVE.values()) {
             final BoomboxAnchor anchor = playing.anchor();
-            if (anchor.carrierEntityId() < 0 && anchor.placedTarget().distanceToSqr(target) < 0.01D) {
-                return true;
+            if (anchor.carrierEntityId() < 0) {
+                final Vec3 placed = anchor.placedTarget();
+                final double dx = placed.x - cx;
+                final double dy = placed.y - cy;
+                final double dz = placed.z - cz;
+                if (dx * dx + dy * dy + dz * dz < 0.01D) {
+                    return true;
+                }
             }
         }
         return false;

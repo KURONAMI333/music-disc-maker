@@ -1,6 +1,7 @@
 package com.kuronami.musicdiscmaker.client.audio;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -24,6 +25,8 @@ final class FanoutAudioSource {
     /** sound engine thread 専用。OpenAL が現在再生している絶対 PCM byte 位置。 */
     private LongSupplier nativePlaybackCursor;
     private final CompletableFuture<Void> masterAttached = new CompletableFuture<>();
+    /** {@link #fill(int)} の作業バッファ。再利用はこの monitor 内でのみ触るため安全。 */
+    private final byte[] fillScratch = new byte[CHUNK_BYTES];
     private final byte[] ring;
     private boolean closed;
     private boolean ended;
@@ -62,9 +65,7 @@ final class FanoutAudioSource {
 
     /** 読み込みが間に合わずに共有の時間軸へ書いた無音の長さ (ms)。 */
     synchronized long underrunSilenceMs() {
-        final long bytesPerSecond = (long) upstream.sampleRate() * upstream.channels()
-                * Math.max(1, upstream.bitsPerSample() / 8);
-        return bytesPerSecond <= 0L ? 0L : underrunSilenceBytes * 1000L / bytesPerSecond;
+        return underrunSilenceBytes * 1000L / bytesPerSecond;
     }
 
     /**
@@ -138,29 +139,65 @@ final class FanoutAudioSource {
     }
 
     private int fill(int wanted) {
-        final byte[] bytes = new byte[Math.min(Math.max(1, wanted), CHUNK_BYTES)];
-        final int count = upstream.read(bytes, 0, bytes.length);
+        final int length = Math.min(Math.max(1, wanted), CHUNK_BYTES);
+        final int count = upstream.read(fillScratch, 0, length);
         if (count < 0) { ended = true; return -1; }
         if (count == 0) return 0;
-        append(bytes, count);
+        append(fillScratch, count);
         return count;
     }
 
     private void appendSilence(int count) {
-        for (int i = 0; i < count; i++) ring[(int) ((producedCursor + i) % ring.length)] = 0;
+        if (count >= ring.length) {
+            // リング全体以上を無音で進める場合は全域を 0 埋めする (2 回目の fill が範囲外になる)。
+            Arrays.fill(ring, (byte) 0);
+        } else {
+            final int dest = (int) (producedCursor % ring.length);
+            final int first = Math.min(count, ring.length - dest);
+            Arrays.fill(ring, dest, dest + first, (byte) 0);
+            if (first < count) Arrays.fill(ring, 0, count - first, (byte) 0);
+        }
         advanceProduced(count);
     }
 
     private void append(byte[] bytes, int count) {
-        for (int i = 0; i < count; i++) ring[(int) ((producedCursor + i) % ring.length)] = bytes[i];
+        final int dest = (int) (producedCursor % ring.length);
+        final int first = Math.min(count, ring.length - dest);
+        System.arraycopy(bytes, 0, ring, dest, first);
+        if (first < count) System.arraycopy(bytes, first, ring, 0, count - first);
         advanceProduced(count);
     }
 
     private void advanceProduced(int count) {
         producedCursor += count;
         floorCursor = Math.max(0L, producedCursor - ring.length);
-        for (Branch branch : List.copyOf(branches)) {
-            if (!branch.master && !branch.closed && !branch.nativePending && branch.cursor < floorCursor) branch.desynchronise();
+        // branches は同じ monitor 内でのみ増減する。走査中に desync 通知は呼ばない:
+        // 通知の受け手が branch を閉じて一覧を変えても走査が壊れないよう、
+        // まず印だけ付けた branch の通知を集め、走査が終わってから呼ぶ。
+        // 通常は対象が0件なのでローカル変数のままアロケーションしない。
+        Runnable firstSink = null;
+        List<Runnable> sinks = null;
+        for (Branch branch : branches) {
+            if (!branch.master && !branch.closed && !branch.nativePending && branch.cursor < floorCursor) {
+                final Runnable sink = branch.markDesynchronised();
+                if (sink != null) {
+                    if (sinks != null) {
+                        sinks.add(sink);
+                    } else if (firstSink != null) {
+                        sinks = new ArrayList<>(4);
+                        sinks.add(firstSink);
+                        sinks.add(sink);
+                        firstSink = null;
+                    } else {
+                        firstSink = sink;
+                    }
+                }
+            }
+        }
+        if (sinks != null) {
+            for (Runnable sink : sinks) sink.run();
+        } else if (firstSink != null) {
+            firstSink.run();
         }
     }
 
@@ -266,8 +303,11 @@ final class FanoutAudioSource {
          */
         boolean needsRecreation() {
             synchronized (FanoutAudioSource.this) {
-                return !master && fault == null && !exhausted && (closed || desynchronised)
-                        && branches.stream().anyMatch(branch -> branch.master && !branch.closed);
+                if (master || fault != null || exhausted || !(closed || desynchronised)) return false;
+                for (Branch branch : branches) {
+                    if (branch.master && !branch.closed) return true;
+                }
+                return false;
             }
         }
         boolean isClosed() { synchronized (FanoutAudioSource.this) { return closed; } }
@@ -275,9 +315,14 @@ final class FanoutAudioSource {
         boolean desynchronised() { return desynchronised; }
         void onDesynchronised(Runnable sink) { desyncSink = sink; }
         private void desynchronise() {
-            if (desynchronised) return;
+            final Runnable sink = markDesynchronised();
+            if (sink != null) sink.run();
+        }
+        /** 印だけ付けて通知は返し、呼び出し側が走査の外で呼ぶ。既に印があれば null。 */
+        private Runnable markDesynchronised() {
+            if (desynchronised) return null;
             desynchronised = true;
-            if (desyncSink != null) desyncSink.run();
+            return desyncSink;
         }
         private void reportFault(PlaybackFault next) { if (faultSink != null) faultSink.accept(next); }
     }

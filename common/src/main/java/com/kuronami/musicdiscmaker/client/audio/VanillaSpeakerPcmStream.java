@@ -48,6 +48,16 @@ public final class VanillaSpeakerPcmStream implements AutoCloseable {
     private boolean eof;
     private volatile float pcmGain = 1.0F;
     private float appliedGain = 1.0F;
+    /** {@link #read(int)} の入力バルク取得用ヒープバッファ (再利用)。 */
+    private byte[] inScratch;
+    /** {@link #read(int)} の出力組み立て用ヒープバッファ (再利用)。 */
+    private byte[] outScratch;
+    /**
+     * {@link #read(int)} の戻りバッファの再利用先。
+     * 呼び出し側 (MC の streaming pump) は戻り値を即座に OpenAL へコピーするため、
+     * 次回の {@code read()} まで同一バッファを使い回せる。
+     */
+    private ByteBuffer outputBuffer;
 
     private VanillaSpeakerPcmStream(Input delegate, long offsetMs, BooleanSupplier cancelled)
             throws IOException {
@@ -180,17 +190,87 @@ public final class VanillaSpeakerPcmStream implements AutoCloseable {
                 || (eof && !pending.hasRemaining() && frameFill == 0)) {
             return EMPTY;
         }
-        final ByteBuffer output = ByteBuffer.allocateDirect(outputBytes);
-        while (output.remaining() >= 2 && readFrame()) {
-            if (inputFormat.getChannels() == 1) {
-                writeMono(output, applyGain(sampleAt(0)), inputFormat.isBigEndian());
-            } else {
-                writeMono(output, applyGain(average(sampleAt(0), sampleAt(2))), inputFormat.isBigEndian());
-            }
-            frameFill = 0;
+        // volatile は先頭で1回だけ読む。途中での値の読み直しは平滑フィルタの数値結果を変える。
+        final float targetGain = this.pcmGain;
+        if (inScratch == null) {
+            inScratch = new byte[Math.max(inputFrameSize, 8192)];
         }
-        output.flip();
-        return output;
+        if (outScratch == null || outScratch.length < outputBytes) {
+            outScratch = new byte[outputBytes];
+        }
+        final boolean bigEndian = inputFormat.isBigEndian();
+        final boolean stereo = inputFormat.getChannels() != 1;
+        int outPos = 0;
+        while (outPos + 2 <= outputBytes) {
+            if (frameFill > 0) {
+                if (!readFrame()) {
+                    break;
+                }
+                final int sample = stereo
+                        ? average(sampleAt(frame, 0), sampleAt(frame, 2)) : sampleAt(frame, 0);
+                final int limited = applyGain(sample, targetGain);
+                if (bigEndian) {
+                    outScratch[outPos++] = (byte) (limited >> 8);
+                    outScratch[outPos++] = (byte) limited;
+                } else {
+                    outScratch[outPos++] = (byte) limited;
+                    outScratch[outPos++] = (byte) (limited >> 8);
+                }
+                frameFill = 0;
+                continue;
+            }
+            if (!pending.hasRemaining()) {
+                if (closed.get() || cancelled.getAsBoolean() || eof) {
+                    break;
+                }
+                pending = nextBuffer(READ_CHUNK_BYTES);
+                if (!pending.hasRemaining()) {
+                    eof = true;
+                    break;
+                }
+            }
+            if (closed.get() || cancelled.getAsBoolean()) {
+                break;
+            }
+            final int framesNeeded = (outputBytes - outPos) / 2;
+            final long bytesWanted = (long) framesNeeded * inputFrameSize;
+            final int fetch = (int) Math.min(
+                    Math.min((long) pending.remaining(), bytesWanted), (long) inScratch.length);
+            if (fetch <= 0) {
+                break;
+            }
+            pending.get(inScratch, 0, fetch);
+            final int completeFrames = fetch / inputFrameSize;
+            for (int f = 0; f < completeFrames; f++) {
+                final int offset = f * inputFrameSize;
+                final int sample = stereo
+                        ? average(sampleAt(inScratch, offset), sampleAt(inScratch, offset + 2))
+                        : sampleAt(inScratch, offset);
+                final int limited = applyGain(sample, targetGain);
+                if (bigEndian) {
+                    outScratch[outPos++] = (byte) (limited >> 8);
+                    outScratch[outPos++] = (byte) limited;
+                } else {
+                    outScratch[outPos++] = (byte) limited;
+                    outScratch[outPos++] = (byte) (limited >> 8);
+                }
+            }
+            final int leftover = fetch - completeFrames * inputFrameSize;
+            if (leftover > 0) {
+                System.arraycopy(inScratch, completeFrames * inputFrameSize, frame, 0, leftover);
+                frameFill = leftover;
+            }
+        }
+        if (outPos == 0) {
+            return EMPTY;
+        }
+        if (outputBuffer == null || outputBuffer.capacity() < outputBytes) {
+            outputBuffer = ByteBuffer.allocateDirect(outputBytes);
+        }
+        outputBuffer.clear().limit(outputBytes);
+        outputBuffer.put(outScratch, 0, outPos);
+        outputBuffer.flip();
+        return outputBuffer;
     }
 
     private boolean readFrame() throws IOException {
@@ -213,28 +293,27 @@ public final class VanillaSpeakerPcmStream implements AutoCloseable {
         return true;
     }
 
-    private int sampleAt(int offset) {
+    private int sampleAt(byte[] buf, int offset) {
         if (inputFormat.isBigEndian()) {
-            return (short) ((frame[offset] << 8) | (frame[offset + 1] & 0xFF));
+            return (short) ((buf[offset] << 8) | (buf[offset + 1] & 0xFF));
         }
-        return (short) ((frame[offset] & 0xFF) | (frame[offset + 1] << 8));
+        return (short) ((buf[offset] & 0xFF) | (buf[offset + 1] << 8));
     }
 
     private static int average(int left, int right) {
         return (left + right) / 2;
     }
 
-    private int applyGain(int sample) {
-        final float target = pcmGain;
+    private int applyGain(int sample, float target) {
         float gain = appliedGain;
         if (target == 1.0F && gain == 1.0F) {
             return sample;
         }
-        gain += (target - gain) * GAIN_SMOOTHING;
-        if (Math.abs(target - gain) < GAIN_EPSILON) {
-            gain = target;
+        if (gain != target) {
+            final float next = gain + (target - gain) * GAIN_SMOOTHING;
+            gain = (next == gain || Math.abs(target - next) < GAIN_EPSILON) ? target : next;
+            appliedGain = gain;
         }
-        appliedGain = gain;
         return limit(sample / 32768.0F * gain);
     }
 
@@ -249,18 +328,13 @@ public final class VanillaSpeakerPcmStream implements AutoCloseable {
         return Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, quantized));
     }
 
-    private static void writeMono(ByteBuffer output, int sample, boolean bigEndian) {
-        if (bigEndian) {
-            output.put((byte) (sample >> 8)).put((byte) sample);
-        } else {
-            output.put((byte) sample).put((byte) (sample >> 8));
-        }
-    }
-
     @Override
     public synchronized void close() throws IOException {
         if (closed.compareAndSet(false, true)) {
             pending = EMPTY;
+            outputBuffer = null;
+            inScratch = null;
+            outScratch = null;
             delegate.close();
         }
     }

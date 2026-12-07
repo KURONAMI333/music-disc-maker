@@ -352,6 +352,115 @@ class FanoutAudioSourceTest {
         assertArrayEquals(pcm, readExactly(master, pcm.length));
     }
 
+    @Test
+    void appendAcrossRingWrapStaysBitExactForBothBranches() {
+        // ring が 8192 byte の帯で、20,000 byte を wrap しながら両 branch へ交互に流す。
+        final byte[] pcm = new byte[20_000];
+        for (int i = 0; i < pcm.length; i++) pcm[i] = (byte) (i * 31 + 7);
+        final FanoutAudioSource fanout = new FanoutAudioSource(new BytesSource(pcm, 1, 1, 8));
+        final IAudioSource master = fanout.openMasterBranch();
+        final IAudioSource speaker = fanout.openInitialBranch();
+        final byte[] masterOut = new byte[pcm.length];
+        final byte[] speakerOut = new byte[pcm.length];
+        int m = 0;
+        int s = 0;
+        while (m < pcm.length || s < pcm.length) {
+            if (m < pcm.length) {
+                final int n = master.read(masterOut, m, Math.min(1_000, pcm.length - m));
+                assertTrue(n > 0);
+                m += n;
+            }
+            if (s < pcm.length) {
+                final int n = speaker.read(speakerOut, s, Math.min(777, pcm.length - s));
+                assertTrue(n > 0);
+                s += n;
+            }
+        }
+        assertArrayEquals(pcm, masterOut);
+        assertArrayEquals(pcm, speakerOut);
+    }
+
+    @Test
+    void underrunSilenceAcrossRingWrapStaysAlignedOnBothBranches() {
+        final FanoutAudioSource fanout = new FanoutAudioSource(new OneChunkThenEmptySource());
+        final IAudioSource master = fanout.openMasterBranch();
+        final IAudioSource speaker = fanout.openInitialBranch();
+        fanout.markPcmStarted();
+        final byte[] expected = new byte[20_000];
+        expected[0] = 1;
+        expected[1] = 2;
+        expected[2] = 3;
+        expected[3] = 4;
+        final byte[] masterOut = new byte[expected.length];
+        final byte[] speakerOut = new byte[expected.length];
+        int m = 0;
+        int s = 0;
+        while (m < expected.length || s < expected.length) {
+            if (m < expected.length) {
+                final int n = master.read(masterOut, m, Math.min(1_000, expected.length - m));
+                assertTrue(n > 0);
+                m += n;
+            }
+            if (s < expected.length) {
+                final int n = speaker.read(speakerOut, s, Math.min(600, expected.length - s));
+                assertTrue(n > 0);
+                s += n;
+            }
+        }
+        assertArrayEquals(expected, masterOut);
+        assertArrayEquals(expected, speakerOut);
+        // silence 19,996 byte / 96,000 byte/s = 208ms (整数除算)。
+        assertEquals(208L, fanout.underrunSilenceMs());
+    }
+
+    @Test
+    void desyncSinkThatClosesItsOwnBranchDoesNotBreakTheFanoutScan() {
+        final byte[] pcm = new byte[9_000];
+        for (int i = 0; i < pcm.length; i++) pcm[i] = (byte) i;
+        final BytesSource upstream = new BytesSource(pcm, 1, 1, 8);
+        final FanoutAudioSource fanout = new FanoutAudioSource(upstream);
+        final IAudioSource master = fanout.openMasterBranch();
+        final FanoutAudioSource.Branch speaker = fanout.openInitialBranch();
+        final boolean[] notified = {false};
+        // 通知の受け手がその場で branch を閉じる。一覧の走査中に閉じても例外なく辿れること。
+        speaker.onDesynchronised(() -> {
+            notified[0] = true;
+            speaker.close();
+        });
+        readExactly(speaker, 1);
+        assertArrayEquals(pcm, readExactly(master, pcm.length));
+        assertTrue(notified[0]);
+        assertTrue(speaker.desynchronised());
+        assertTrue(speaker.isClosed());
+        assertFalse(upstream.closed);
+        master.close();
+        assertTrue(upstream.closed);
+    }
+
+    @Test
+    void appendSilenceLongerThanRingZeroFillsWholeRingWithoutOverflowing() throws Exception {
+        final FanoutAudioSource fanout = new FanoutAudioSource(new BytesSource(new byte[0]));
+        final FanoutAudioSource.Branch master = fanout.openMasterBranch();
+        final byte[] ring = (byte[]) field(fanout, "ring");
+        // ring 全体を超える無音は範囲外書き込み (ArrayIndexOutOfBoundsException) になっていた長さ。
+        master.shareOutputPadding(ring.length + 100);
+
+        assertArrayEquals(new byte[ring.length], ring, "リング全体が 0 埋めされること");
+        assertEquals((long) ring.length + 100L, fieldLong(fanout, "producedCursor"),
+                "producedCursor が無音分だけ進むこと");
+        master.close();
+    }
+
+    private static Object field(Object target, String name) throws Exception {
+        final java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static long fieldLong(Object target, String name) throws Exception {
+        return (Long) field(target, name);
+    }
+
     private static byte[] readExactly(IAudioSource source, int length) {
         final byte[] result = new byte[length];
         int offset = 0;

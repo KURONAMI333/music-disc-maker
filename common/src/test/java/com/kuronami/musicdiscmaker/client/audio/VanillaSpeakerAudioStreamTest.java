@@ -3,6 +3,8 @@ package com.kuronami.musicdiscmaker.client.audio;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.ByteBuffer;
@@ -134,6 +136,117 @@ class VanillaSpeakerAudioStreamTest {
         assertEquals(0, stream.read(4).remaining());
         stream.close();
         assertEquals(1, source.closeCalls.get());
+    }
+
+    @Test
+    void monoReadsSplitAcrossOddSizesAndTinyChunksKeepEverySample() throws Exception {
+        final VanillaSpeakerPcmStream stream = prepared(
+                new FakeStream(format(1, false), shorts(false, 10, -20, 30, -40, 50), 3), 0L, NEVER_CANCELLED);
+        assertEquals(0, stream.read(1).remaining(), "1byte要求はサンプルを消費しない");
+        assertArrayEquals(shorts(false, 10), bytes(stream.read(3)));
+        assertArrayEquals(shorts(false, -20, 30), bytes(stream.read(5)));
+        assertArrayEquals(shorts(false, -40, 50), bytes(stream.read(100)));
+        assertEquals(0, stream.read(4).remaining());
+    }
+
+    @Test
+    void stereoDownmixAcrossTinyChunksAndSplitReadsIsBitExact() throws Exception {
+        final VanillaSpeakerPcmStream stream = prepared(new FakeStream(format(2, false),
+                shorts(false, 1000, -500, 300, 700, -2000, 1000, 32767, 32767, -32768, -32768, 1, 2), 3),
+                0L, NEVER_CANCELLED);
+        assertArrayEquals(shorts(false, 250), bytes(stream.read(2)));
+        assertArrayEquals(shorts(false, 500, -500, 32767), bytes(stream.read(6)));
+        assertArrayEquals(shorts(false, -32768, 1), bytes(stream.read(100)));
+        assertEquals(0, stream.read(2).remaining());
+    }
+
+    @Test
+    void gainSmoothingSequenceIsBitExactAcrossBulkReads() throws Exception {
+        final int[] pattern = {0, 1000, -1000, 20_000, -20_000, 32_767, -32_768, 12_345, -23_456, 3_000, -3_000};
+        final int[] samples = new int[pattern.length * 4];
+        for (int i = 0; i < samples.length; i++) {
+            samples[i] = pattern[i % pattern.length];
+        }
+        final VanillaSpeakerPcmStream stream = (VanillaSpeakerPcmStream) prepared(
+                new FakeStream(format(1, false), shorts(false, samples), 7), 0L, NEVER_CANCELLED);
+        stream.setPcmGain(1.5F);
+        final byte[] actual = new byte[samples.length * 2];
+        int offset = 0;
+        while (offset < actual.length) {
+            final ByteBuffer chunk = stream.read(14);
+            final int n = chunk.remaining();
+            if (n == 0) {
+                break;
+            }
+            chunk.get(actual, offset, n);
+            offset += n;
+        }
+        assertEquals(actual.length, offset);
+        assertArrayEquals(shorts(false, expectedGained(samples, 1.5F)), actual);
+    }
+
+    @Test
+    void convergedGainUsesTheConstantGainValueForLaterSamples() throws Exception {
+        final int[] samples = new int[30_000];
+        java.util.Arrays.fill(samples, 10_000);
+        final VanillaSpeakerPcmStream stream = (VanillaSpeakerPcmStream) prepared(
+                new FakeStream(format(1, false), shorts(false, samples), 8192), 0L, NEVER_CANCELLED);
+        stream.setPcmGain(2.0F);
+        final byte[] amplified = bytes(stream.read(samples.length * 2));
+        final int expected = expectedLimited(10_000, 2.0F);
+        assertEquals(expected, littleEndianSample(amplified, amplified.length - 2));
+        assertEquals(expected, littleEndianSample(amplified, 25_000 * 2),
+                "収束後のサンプルも同じ定数ゲインでリミッタを通る");
+    }
+
+    @Test
+    void outputBufferIsReusedUntilItMustGrowAndCloseReturnsEmpty() throws Exception {
+        final VanillaSpeakerPcmStream stream = prepared(
+                new FakeStream(format(1, false), shorts(false, 1, 2, 3, 4, 5, 6, 7, 8), 64), 0L, NEVER_CANCELLED);
+        final ByteBuffer first = stream.read(4);
+        assertArrayEquals(shorts(false, 1, 2), bytes(first));
+        final ByteBuffer second = stream.read(4);
+        assertArrayEquals(shorts(false, 3, 4), bytes(second));
+        assertSame(first, second, "同じ容量の要求ではバッファを使い回す");
+        final ByteBuffer bigger = stream.read(16);
+        assertArrayEquals(shorts(false, 5, 6, 7, 8), bytes(bigger));
+        assertNotSame(first, bigger, "容量不足の要求では作り直す");
+        stream.close();
+        assertEquals(0, stream.read(4).remaining());
+    }
+
+    /** 平滑化+リミッタを仕様どおり再計算した期待値 (実装とは別に数式から組み立てる)。 */
+    private static int[] expectedGained(int[] samples, float target) {
+        final int[] result = new int[samples.length];
+        float gain = 1.0F;
+        for (int i = 0; i < samples.length; i++) {
+            if (target == 1.0F && gain == 1.0F) {
+                result[i] = samples[i];
+                continue;
+            }
+            gain += (target - gain) * (1.0F / 2048.0F);
+            if (Math.abs(target - gain) < 1.0E-4F) {
+                gain = target;
+            }
+            result[i] = expectedLimitedWithGain(samples[i], gain);
+        }
+        return result;
+    }
+
+    private static int expectedLimited(int sample, float gain) {
+        return expectedLimitedWithGain(sample, gain);
+    }
+
+    private static int expectedLimitedWithGain(int sample, float gain) {
+        final float x = sample / 32768.0F * gain;
+        final float absolute = Math.abs(x);
+        float limited = absolute;
+        if (absolute > 0.8F) {
+            final float excess = (absolute - 0.8F) / (1.0F - 0.8F);
+            limited = 0.8F + (1.0F - 0.8F) * (excess / (1.0F + excess));
+        }
+        final int quantized = Math.round((x < 0.0F ? -limited : limited) * 32767.0F);
+        return Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, quantized));
     }
 
     private static VanillaSpeakerPcmStream prepared(FakeStream source, long offsetMs, BooleanSupplier cancelled) {

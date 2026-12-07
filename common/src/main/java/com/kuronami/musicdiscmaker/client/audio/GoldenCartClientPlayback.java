@@ -1,11 +1,14 @@
 package com.kuronami.musicdiscmaker.client.audio;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -81,11 +84,7 @@ public final class GoldenCartClientPlayback {
      */
     private static final PlaybackFailureNotices SCREEN_NOTICES = new PlaybackFailureNotices();
 
-    private static final ExecutorService POOL = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-cart-playback");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService POOL = AudioExecutors.loader();
 
     static {
         // 同時再生の枠は金ジューク・ブームボックスと共有する。
@@ -279,34 +278,44 @@ public final class GoldenCartClientPlayback {
                 payload.rangeBlocks(), payload.volumePercent(), false);
         final int token = start.token();
         final long requestedAtMs = TrackAudioResolver.playbackClockMs();
-        POOL.submit(() -> {
-            IAudioSource audioSource = null;
-            PlaybackFailure failure = null;
-            try {
-                // SSRF 遮断: 悪意ある disc データ (内部 IP URL) で他プレイヤーの client を踏み台にさせない
-                if (!track.isLocal()) UrlGuard.enforce(track.url());
-                final OpenStreamResult result =
-                        TrackAudioResolver.openSynced(track, startOffsetMs, requestedAtMs);
-                audioSource = result.source();
-                failure = result.isOk() ? null
-                        : PlaybackFailure.ofReason(result.reason(), result.detail());
-            } catch (final UrlBlockedException blocked) {
-                failure = PlaybackFailure.blocked(blocked.reason());
-            } catch (final Throwable t) {
-                failure = PlaybackFailure.thrown(t);
+        try {
+            POOL.submit(() -> {
+                IAudioSource audioSource = null;
+                PlaybackFailure failure = null;
+                try {
+                    // SSRF 遮断: 悪意ある disc データ (内部 IP URL) で他プレイヤーの client を踏み台にさせない
+                    if (!track.isLocal()) UrlGuard.enforce(track.url());
+                    final OpenStreamResult result =
+                            TrackAudioResolver.openSynced(track, startOffsetMs, requestedAtMs);
+                    audioSource = result.source();
+                    failure = result.isOk() ? null
+                            : PlaybackFailure.ofReason(result.reason(), result.detail());
+                } catch (final UrlBlockedException blocked) {
+                    failure = PlaybackFailure.blocked(blocked.reason());
+                } catch (final Throwable t) {
+                    failure = PlaybackFailure.thrown(t);
+                }
+                final IAudioSource resolved = audioSource;
+                final PlaybackFailure reported =
+                        resolved == null && failure == null ? PlaybackFailure.streamUnavailable() : failure;
+                if (resolved != null) {
+                    resolved.onPlaybackFault(broken -> Minecraft.getInstance().execute(
+                            () -> lateFailure(source, token, track,
+                                    PlaybackFailure.ofReason(broken.reason(), broken.detail()))));
+                }
+                Minecraft.getInstance().execute(() -> onLoaded(payload, source, track,
+                        TrackAudioResolver.actualOffset(resolved, startOffsetMs), resolved,
+                        reported, token, requestedAtMs));
+            });
+        } catch (final RejectedExecutionException rejected) {
+            // キュー飽和でロード自体が走らなかった場合は開始状態を巻き戻す (BoomboxClientPlayback と同じ)。
+            PENDING.remove(source, track.sourceKey());
+            if (start.load()) {
+                SESSIONS.abandon(source, token);
             }
-            final IAudioSource resolved = audioSource;
-            final PlaybackFailure reported =
-                    resolved == null && failure == null ? PlaybackFailure.streamUnavailable() : failure;
-            if (resolved != null) {
-                resolved.onPlaybackFault(broken -> Minecraft.getInstance().execute(
-                        () -> lateFailure(source, token, track,
-                                PlaybackFailure.ofReason(broken.reason(), broken.detail()))));
-            }
-            Minecraft.getInstance().execute(() -> onLoaded(payload, source, track,
-                    TrackAudioResolver.actualOffset(resolved, startOffsetMs), resolved,
-                    reported, token, requestedAtMs));
-        });
+            com.kuronami.musicdiscmaker.MusicDiscMaker.LOGGER.warn(
+                    "Audio loader queue is full; playback request dropped for golden cart {}", source, rejected);
+        }
     }
 
     private static void onLoaded(GoldenCartPlayPayload payload, UUID source, CustomTrackData track,
@@ -565,5 +574,48 @@ public final class GoldenCartClientPlayback {
         ACTIVE.values().forEach(playing -> playing.instance().stopAndRelease());
         ACTIVE.clear();
         ANNOUNCED.clear();
+    }
+
+    /** SoundEngine 再読み込み後の stale channel を無効化し、再開処理を返す。Boombox と同型。 */
+    static Runnable prepareSoundReloadResume() {
+        final Set<UUID> live = new HashSet<>(ACTIVE.keySet());
+        live.addAll(PENDING.keySet());
+        final Map<UUID, GoldenCartPlayPayload> requests = new HashMap<>();
+        final Map<UUID, Long> bases = new HashMap<>();
+        final Map<UUID, Long> received = new HashMap<>();
+        for (UUID source : live) {
+            final GoldenCartPlayPayload payload = LATEST_REQUESTS.get(source);
+            if (payload != null) {
+                requests.put(source, payload);
+                final Playing playing = ACTIVE.get(source);
+                if (playing != null && playing.startOffsetMs() >= 0L && playing.startedAtMs() >= 0L) {
+                    bases.put(source, playing.startOffsetMs());
+                    received.put(source, playing.startedAtMs());
+                } else {
+                    // vanilla / 未記録の経路は最後の要求位置を使う (受信時刻は準備時点)。
+                    bases.put(source, payload.startOffsetMs());
+                    received.put(source, TrackAudioResolver.playbackClockMs());
+                }
+            }
+            teardown(source);
+            // 音の読み直しは失敗ではない。再開した最初の再生を予算で弾かない。
+            BACKOFF.reset(source);
+        }
+        return () -> {
+            final long now = TrackAudioResolver.playbackClockMs();
+            requests.forEach((source, payload) -> {
+                final CustomTrackData track = payload.track() == null
+                        ? CustomTrackData.EMPTY : payload.track();
+                final boolean vanillaTrack = payload.vanilla() != null && track.isEmpty();
+                final long duration = vanillaTrack ? payload.vanilla().durationMs() : track.durationMs();
+                final long offset = SoundReloadResume.offset(bases.get(source), received.get(source), now,
+                        duration, !vanillaTrack && track.radio());
+                if (offset >= 0L) {
+                    play(new GoldenCartPlayPayload(payload.entityId(), payload.track(), payload.vanilla(),
+                            offset, payload.rangeBlocks(), payload.volumePercent(), payload.directional(),
+                            payload.identity()));
+                }
+            });
+        };
     }
 }

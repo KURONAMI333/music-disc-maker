@@ -2,7 +2,6 @@ package com.kuronami.musicdiscmaker.client.audio;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -48,22 +47,14 @@ import net.minecraft.world.phys.Vec3;
 public class DiscSoundInstance extends AbstractTickableSoundInstance
         implements PlaybackVoice, SoundEngineAcceptance.Engine, CustomAudioStreamProvider {
 
-    private static final ExecutorService PREBUFFER = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-prebuffer");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService PREBUFFER = AudioExecutors.prebuffer();
 
     private static final long PREBUFFER_BUDGET_MS = 10_000L;
 //?} elif >=1.21.2 {
 /*public class DiscSoundInstance extends AbstractTickableSoundInstance
         implements PlaybackVoice, SoundEngineAcceptance.Engine, CustomAudioStreamProvider {
 
-    private static final ExecutorService PREBUFFER = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-prebuffer");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService PREBUFFER = AudioExecutors.prebuffer();
 
     private static final long PREBUFFER_BUDGET_MS = 10_000L;
 */
@@ -71,22 +62,14 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
 /*public class DiscSoundInstance extends AbstractTickableSoundInstance
         implements PlaybackVoice, SoundEngineAcceptance.Engine, CustomAudioStreamProvider {
 
-    private static final ExecutorService PREBUFFER = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-prebuffer");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService PREBUFFER = AudioExecutors.prebuffer();
 
     private static final long PREBUFFER_BUDGET_MS = 10_000L;
 */
 //?} else {
 /*public class DiscSoundInstance extends AbstractTickableSoundInstance implements PlaybackVoice, SoundEngineAcceptance.Engine, CustomAudioStreamProvider {
 
-    private static final ExecutorService PREBUFFER = Executors.newCachedThreadPool(runnable -> {
-        final Thread thread = new Thread(runnable, "music_disc_maker-prebuffer");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService PREBUFFER = AudioExecutors.prebuffer();
 
     private static final long PREBUFFER_BUDGET_MS = 10_000L;
 */
@@ -608,6 +591,9 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
         }
         // 音源の実座標。フラットモードでもゲート距離の基準として使う。
         final Vec3 p = anchor.worldPos(1.0F);
+        // 設定再読で解決した BE。座標が先読みの鍵と一致すれば同じ取得を使い回す。
+        BlockPos tickConfigPos = null;
+        GoldenJukeboxBlockEntity tickConfigBe = null;
         //? if >=1.21.2 {
         if (anchor instanceof LiveAudioConfig audioConfig) {
             setLiveVolumePercent(audioConfig.volumePercent());
@@ -645,15 +631,21 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
             //? if >=1.21.2 {
             if (mc.level != null && mc.level.isLoaded(configPos)
                     && mc.level.getBlockEntity(configPos) instanceof GoldenJukeboxBlockEntity be) {
+                tickConfigPos = configPos;
+                tickConfigBe = be;
                 setVolumePercent(be.getVolumePercent());
             //?} elif >=1.21 {
 /*            if (mc.level != null && mc.level.isLoaded(sa.pos())
                     && mc.level.getBlockEntity(sa.pos()) instanceof GoldenJukeboxBlockEntity be) {
+                tickConfigPos = sa.pos();
+                tickConfigBe = be;
                 setVolumePercent(be.getVolumePercent());
             */
             //?} else {
 /*            if (mc.level != null && mc.level.isLoaded(configPos)
                     && mc.level.getBlockEntity(configPos) instanceof GoldenJukeboxBlockEntity be) {
+                tickConfigPos = configPos;
+                tickConfigBe = be;
                 setVolumePercent(be.getVolumePercent());
             */
             //?}
@@ -676,9 +668,16 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
         // 金ジュークの再生では一度も到達しない。
         final BlockPos prefetchKey = prefetchPos(anchor);
         if (prefetchKey != null) {
-            final Minecraft client = Minecraft.getInstance();
-            if (client.level != null && client.level.isLoaded(prefetchKey)
-                    && client.level.getBlockEntity(prefetchKey) instanceof GoldenJukeboxBlockEntity be) {
+            // 設定再読と同じ座標なら取得済みの BE を使い回し、二重の chunk/BE 照会を避ける。
+            GoldenJukeboxBlockEntity be = prefetchKey.equals(tickConfigPos) ? tickConfigBe : null;
+            if (be == null) {
+                final Minecraft client = Minecraft.getInstance();
+                if (client.level != null && client.level.isLoaded(prefetchKey)
+                        && client.level.getBlockEntity(prefetchKey) instanceof GoldenJukeboxBlockEntity found) {
+                    be = found;
+                }
+            }
+            if (be != null) {
                 ClientPlaybackManager.drivePrefetch(prefetchKey, be);
             }
         }

@@ -90,8 +90,7 @@ final class SpeakerVoiceGroup implements PlaybackVoice {
         if (stopped || deferred.isEmpty()) return;
         if (source.isVoiceStopped() || !sourceAnchor.isValid()) { stopAndRelease(); return; }
         for (BlockPos pos : new ArrayList<>(deferred)) {
-            final SpeakerEntry entry = latestSet.speakers().stream()
-                    .filter(candidate -> candidate.pos().equals(pos)).findFirst().orElse(null);
+            final SpeakerEntry entry = findSpeaker(latestSet, pos);
             if (entry == null || entry.muted() || entry.volumePercent() <= 0 || voices.containsKey(pos)) {
                 deferred.remove(pos);
                 continue;
@@ -197,8 +196,7 @@ final class SpeakerVoiceGroup implements PlaybackVoice {
             if (!goldenPlaying) stopAndRelease();
             return;
         }
-        final SpeakerEntry entry = latestSet == null ? null : latestSet.speakers().stream()
-                .filter(candidate -> candidate.pos().equals(pos)).findFirst().orElse(null);
+        final SpeakerEntry entry = findSpeaker(latestSet, pos);
         removeSpeaker(pos);
         if (sourceAnchor.isValid() && entry != null && !entry.muted() && entry.volumePercent() > 0) {
             startSpeaker(latestSet, entry, false);
@@ -228,18 +226,30 @@ final class SpeakerVoiceGroup implements PlaybackVoice {
             stopAndRelease();
             return true;
         }
-        for (BlockPos pos : new ArrayList<>(voices.keySet())) {
-            if (stopped) return true;
-            final FanoutAudioSource.Branch branch = branches.get(pos);
-            if (branch != null && branch.needsRecreation()) {
-                // 掃除の最中に engine へ子を戻さない。再建は次の tick 以降へ送る。
-                deferRecreation(pos, branch);
-            } else if ((branch != null && branch.isClosed()) || voices.get(pos).isVoiceStopped()) {
-                removeSpeaker(pos);
+        if (!voices.isEmpty()) {
+            for (BlockPos pos : new ArrayList<>(voices.keySet())) {
+                if (stopped) return true;
+                final FanoutAudioSource.Branch branch = branches.get(pos);
+                if (branch != null && branch.needsRecreation()) {
+                    // 掃除の最中に engine へ子を戻さない。再建は次の tick 以降へ送る。
+                    deferRecreation(pos, branch);
+                } else if ((branch != null && branch.isClosed()) || voices.get(pos).isVoiceStopped()) {
+                    removeSpeaker(pos);
+                }
             }
         }
         return stopped;
     }
+
+    /** 現在の集合から座標のエントリを単純ループで引く (Stream を作らない)。 */
+    private static SpeakerEntry findSpeaker(SpeakerSetPayload set, BlockPos pos) {
+        if (set == null) return null;
+        for (SpeakerEntry candidate : set.speakers()) {
+            if (candidate.pos().equals(pos)) return candidate;
+        }
+        return null;
+    }
+
     @Override public int voiceCount() { return stopped ? 0 : 1 + voices.size(); }
     @Override public void setDirectional(boolean value) { source.setDirectional(value); voices.values().forEach(v -> v.setDirectional(value)); }
     @Override public void setRangeBlocks(int value) { source.setRangeBlocks(value); }

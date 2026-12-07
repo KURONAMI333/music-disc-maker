@@ -32,9 +32,15 @@ public final class PlaybackSessionRegistry {
     private static final ThreadPoolExecutor FAULTS = worker("mdm-av-faults", MAX_PENDING_CALLBACKS);
     private static final AtomicBoolean CLOSE_OVERFLOW_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean CLOSE_OVERFLOWED = new AtomicBoolean();
+    /** ENTRIES に載らない未登録セッションの close が拒否された印。closeAll() 以外では解除しない。 */
+    private static final AtomicBoolean UNTRACKED_CLOSE_OVERFLOW = new AtomicBoolean();
+    /** CLOSER へ投入済み (実行中を含む) の close 件数。キューだけでは実行中 1 件を取りこぼす。 */
+    private static final AtomicInteger IN_FLIGHT_CLOSES = new AtomicInteger();
     private static final AtomicBoolean FAULT_OVERFLOW_LOGGED = new AtomicBoolean();
     private static final AtomicBoolean SESSION_LIMIT_LOGGED = new AtomicBoolean();
     private static final AtomicInteger SESSION_SLOTS = new AtomicInteger();
+    /** ENTRIES のうち終端でないエントリ数。終端への遷移 (tryOpen 登録時の加算と対) でだけ動く。 */
+    private static final AtomicInteger ACTIVE_COUNT = new AtomicInteger();
 
     private PlaybackSessionRegistry() {}
 
@@ -142,8 +148,13 @@ public final class PlaybackSessionRegistry {
                     || (bits != 8 && bits != 16 && bits != 24 && bits != 32))
                 throw new IllegalArgumentException("provider returned an unsupported PCM format");
             Entry entry = new Entry(request.id(), session, audio, failureSink, rate, channels, bits, bigEndian, slotReleased);
+            // put より前に数える。put 後に終端化される側が先に減らして負になる窓を無くすため。
+            ACTIVE_COUNT.incrementAndGet();
             Entry previous = ENTRIES.putIfAbsent(request.id(), entry);
-            if (previous != null) throw new IllegalStateException("session identity is already owned");
+            if (previous != null) {
+                ACTIVE_COUNT.decrementAndGet();
+                throw new IllegalStateException("session identity is already owned");
+            }
             ownedEntry = entry;
             if (!stillCurrent.getAsBoolean()) {
                 awaitDisposal(close(entry.id));
@@ -178,7 +189,7 @@ public final class PlaybackSessionRegistry {
     public static Optional<PlaybackSessionId> sessionIdFor(IAudioSource source) {
         return source instanceof SessionAudioSource wrapped ? Optional.of(wrapped.entry.id) : Optional.empty();
     }
-    public static boolean hasActiveSessions() { return ENTRIES.values().stream().anyMatch(e -> !e.terminal.get()); }
+    public static boolean hasActiveSessions() { return ACTIVE_COUNT.get() > 0; }
     public static boolean isActive(PlaybackSessionId id) {
         Entry entry = ENTRIES.get(id);
         return entry != null && !entry.terminal.get();
@@ -235,16 +246,45 @@ public final class PlaybackSessionRegistry {
             // would make a later close(id) return an already-successful empty future, hiding the
             // first failed acknowledgement from a stop/reload path that did not capture it yet.
             // Entry.quiesce() is single-flight, so every later caller observes this same future.
-            if (failure == null && ENTRIES.remove(id, entry)) entry.releaseSessionSlot();
+            if (failure == null && ENTRIES.remove(id, entry)) {
+                entry.releaseSessionSlot();
+                maybeResetCloseOverflow();
+            }
         });
         return completion;
     }
     public static void closeAll() {
-        ENTRIES.values().forEach(entry -> close(entry.id));
+        final java.util.List<CompletableFuture<Void>> completions = new java.util.ArrayList<>();
+        for (Entry entry : ENTRIES.values()) completions.add(close(entry.id));
+        if (completions.isEmpty()) {
+            UNTRACKED_CLOSE_OVERFLOW.set(false);
+            maybeResetCloseOverflow();
+            return;
+        }
+        CompletableFuture.allOf(completions.toArray(new CompletableFuture[0]))
+                .whenComplete((ignored, failure) -> {
+                    // 未登録セッションは追跡できないため、解除できるのは全掃除の起点であるここだけ。
+                    UNTRACKED_CLOSE_OVERFLOW.set(false);
+                    maybeResetCloseOverflow();
+                });
+    }
+
+    /**
+     * 全エントリが掃除され close キューと実行中の close も空になったら overflow の印を解く。
+     * 解けなければ失敗したエントリが tombstone として残っている (= まだ回復していない) か、
+     * ENTRIES に載らない未登録セッションの close が拒否されたまま (= 他の掃除で誤解除しない)。
+     */
+    private static void maybeResetCloseOverflow() {
+        if (!UNTRACKED_CLOSE_OVERFLOW.get() && ENTRIES.isEmpty()
+                && IN_FLIGHT_CLOSES.get() == 0 && CLOSER.getQueue().isEmpty()) {
+            CLOSE_OVERFLOWED.set(false);
+            CLOSE_OVERFLOW_LOGGED.set(false);
+        }
     }
 
     private static CompletableFuture<Void> closeUnregistered(PlaybackMediaSession session) {
         CompletableFuture<Void> result = new CompletableFuture<>();
+        IN_FLIGHT_CLOSES.incrementAndGet();
         try {
             CLOSER.execute(() -> {
                 try { session.close(); result.complete(null); }
@@ -256,9 +296,15 @@ public final class PlaybackSessionRegistry {
                         else result.completeExceptionally(cleanupFailure);
                     });
                     LOGGER.log(System.Logger.Level.WARNING, "Unregistered provider session close failed", failure);
+                } finally {
+                    IN_FLIGHT_CLOSES.decrementAndGet();
+                    maybeResetCloseOverflow();
                 }
             });
         } catch (RejectedExecutionException rejected) {
+            IN_FLIGHT_CLOSES.decrementAndGet();
+            // tombstone を作れない未登録セッションなので、他の掃除では overflow を解けない印を残す。
+            UNTRACKED_CLOSE_OVERFLOW.set(true);
             CLOSE_OVERFLOWED.set(true);
             result.completeExceptionally(rejected);
             if (CLOSE_OVERFLOW_LOGGED.compareAndSet(false, true))
@@ -309,8 +355,12 @@ public final class PlaybackSessionRegistry {
         }
 
         CompletableFuture<Void> quiesce() {
-            synchronized (operationLock) { terminal.set(true); }
+            synchronized (operationLock) {
+                // false->true の遷移をした回だけ ACTIVE_COUNT を減らす (fail の CAS と対になる)。
+                if (!terminal.getAndSet(true)) ACTIVE_COUNT.decrementAndGet();
+            }
             if (!disposeSubmitted.compareAndSet(false, true)) return disposed;
+            IN_FLIGHT_CLOSES.incrementAndGet();
             try {
                 CLOSER.execute(() -> {
                     try { awaitOperations(); session.close(); disposed.complete(null); }
@@ -322,9 +372,13 @@ public final class PlaybackSessionRegistry {
                             else disposed.completeExceptionally(cleanupFailure);
                         });
                         LOGGER.log(System.Logger.Level.ERROR, "Optional provider close failed; regular fallback remains suppressed", closeFailure);
+                    } finally {
+                        IN_FLIGHT_CLOSES.decrementAndGet();
+                        maybeResetCloseOverflow();
                     }
                 });
             } catch (RejectedExecutionException rejected) {
+                IN_FLIGHT_CLOSES.decrementAndGet();
                 CLOSE_OVERFLOWED.set(true);
                 disposed.completeExceptionally(rejected);
                 if (CLOSE_OVERFLOW_LOGGED.compareAndSet(false, true))
@@ -354,6 +408,7 @@ public final class PlaybackSessionRegistry {
 
         void fail(Throwable cause, PlaybackFault fault) {
             if (!terminal.compareAndSet(false, true)) return;
+            ACTIVE_COUNT.decrementAndGet();
             failure.compareAndSet(null, cause);
             if (fault != null) playbackFault.set(fault);
             if (!failureSubmitted.compareAndSet(false, true)) return;
@@ -374,7 +429,14 @@ public final class PlaybackSessionRegistry {
                     LOGGER.log(System.Logger.Level.ERROR, "Bounded AV callback queue is full; sessions terminalize but some fallback callbacks are dropped");
             } finally {
                 CompletableFuture<Void> disposal = quiesce();
-                if (failureCallbackDropped.get()) disposal.whenComplete((ignored, closeFailure) -> ENTRIES.remove(id, this));
+                if (failureCallbackDropped.get()) disposal.whenComplete((ignored, closeFailure) -> {
+                    // close() 経路と完全対称にする。処分が失敗した時は tombstone を残し、
+                    // スロットも返さず、overflow も解かない (失敗を成功に見せかけない)。
+                    if (closeFailure == null && ENTRIES.remove(id, this)) {
+                        releaseSessionSlot();
+                        maybeResetCloseOverflow();
+                    }
+                });
             }
         }
 

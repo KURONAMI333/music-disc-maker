@@ -64,8 +64,7 @@ final class VanillaSpeakerVoiceGroup implements PlaybackVoice {
         if (stopped || deferred.isEmpty()) return;
         if (source.isVoiceStopped() || !sourceAnchor.isValid()) { stopAndRelease(); return; }
         for (BlockPos pos : new ArrayList<>(deferred)) {
-            final SpeakerEntry entry = latestSet.speakers().stream()
-                    .filter(candidate -> candidate.pos().equals(pos)).findFirst().orElse(null);
+            final SpeakerEntry entry = findSpeaker(latestSet, pos);
             if (entry == null || entry.muted() || entry.volumePercent() <= 0 || voices.containsKey(pos)) {
                 deferred.remove(pos);
                 continue;
@@ -92,15 +91,27 @@ final class VanillaSpeakerVoiceGroup implements PlaybackVoice {
     }
     @Override public boolean isVoiceStopped() {
         if (stopped || source.isVoiceStopped()) { stopAndRelease(); return true; }
-        for (BlockPos pos : new ArrayList<>(voices.keySet())) {
-            if (voices.get(pos).isVoiceStopped()) {
-                voices.remove(pos);
-                final SpeakerEmitterAnchor anchor = anchors.remove(pos);
-                if (anchor != null) anchor.remove();
+        if (!voices.isEmpty()) {
+            for (BlockPos pos : new ArrayList<>(voices.keySet())) {
+                if (voices.get(pos).isVoiceStopped()) {
+                    voices.remove(pos);
+                    final SpeakerEmitterAnchor anchor = anchors.remove(pos);
+                    if (anchor != null) anchor.remove();
+                }
             }
         }
         return false;
     }
+
+    /** 現在の集合から座標のエントリを単純ループで引く (Stream を作らない)。 */
+    private static SpeakerEntry findSpeaker(SpeakerSetPayload set, BlockPos pos) {
+        if (set == null) return null;
+        for (SpeakerEntry candidate : set.speakers()) {
+            if (candidate.pos().equals(pos)) return candidate;
+        }
+        return null;
+    }
+
     @Override public int voiceCount() { return stopped ? 0 : 1 + voices.size(); }
     @Override public void setDirectional(boolean value) { source.setDirectional(value); voices.values().forEach(v -> v.setDirectional(value)); }
     @Override public void setRangeBlocks(int value) { source.setRangeBlocks(value); }

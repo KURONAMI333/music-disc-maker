@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongSupplier;
 import java.util.function.BooleanSupplier;
 import javax.sound.sampled.AudioFormat;
@@ -27,9 +28,19 @@ public final class VanillaSpeakerAudioStream implements AudioStream {
             @Override public ByteBuffer read(int size) throws IOException { return delegate.read(size); }
             @Override public void close() throws IOException { delegate.close(); }
         };
-        return CompletableFuture.supplyAsync(() -> Math.max(0L, offsetMs.getAsLong()), executor)
-                .thenCompose(offset -> VanillaSpeakerPcmStream.prepareAsync(input, offset, cancelled, executor))
-                .thenApply(VanillaSpeakerAudioStream::new);
+        try {
+            return CompletableFuture.supplyAsync(() -> Math.max(0L, offsetMs.getAsLong()), executor)
+                    .thenCompose(offset -> VanillaSpeakerPcmStream.prepareAsync(input, offset, cancelled, executor))
+                    .thenApply(VanillaSpeakerAudioStream::new);
+        } catch (final RejectedExecutionException rejected) {
+            // キュー飽和時は delegate が誰にも渡らないので、ここで閉じてリークを防ぐ。
+            try {
+                delegate.close();
+            } catch (final Throwable closeFailure) {
+                rejected.addSuppressed(closeFailure);
+            }
+            return CompletableFuture.failedFuture(rejected);
+        }
     }
 
     public void setPcmGain(float gain) { pcm.setPcmGain(gain); }

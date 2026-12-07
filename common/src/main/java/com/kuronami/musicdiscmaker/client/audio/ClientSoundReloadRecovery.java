@@ -23,6 +23,7 @@ public final class ClientSoundReloadRecovery {
             final List<Runnable> resumes = List.of(
                     ClientPlaybackManager.get().prepareSoundReloadResume(),
                     BoomboxClientPlayback.prepareSoundReloadResume(),
+                    GoldenCartClientPlayback.prepareSoundReloadResume(),
                     VanillaSpeakerPlayback.prepareSoundReloadResume());
             if (minecraft.level != expectedLevel) return;
             resumes.forEach(Runnable::run);
