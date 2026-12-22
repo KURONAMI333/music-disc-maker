@@ -98,6 +98,11 @@ public final class JacketCache {
     // READY から追い出されたら同時に除く。
     private static final LinkedHashMap<String, Jacket> READY_BY_URL =
             new LinkedHashMap<>(16, 0.75F, true);
+    //? if >=26.4 {
+    /*// 26.4 の ExternalTextureProvider.releaseTexture は空実装のため、GPU テクスチャ解放用に保持する。
+    private static final java.util.HashMap<String, TextureResources> READY_RESOURCES =
+            new java.util.HashMap<>();
+    *///?}
     // READY の総ピクセル数 (render スレッド)。
     private static long readyPixels;
     // DL 中の URL ハッシュ (再要求のスパムを防ぐ)。load 完了/失敗で除かれるので同時実行数で有界。
@@ -260,6 +265,7 @@ public final class JacketCache {
     }
 
     private static void register(String hash, NativeImage image, String url) {
+        boolean imageClosed = false;
         try {
             final int w = image.getWidth();
             final int h = image.getHeight();
@@ -273,9 +279,25 @@ public final class JacketCache {
                     MusicDiscMaker.MODID, "jacket/" + hash);
             //? if >=26.4 {
             /*// 26.4 は TextureManager が provider 登録になり、外部で作った画像は ExternalTextureProvider で渡す。
-            Minecraft.getInstance().getTextureManager()
-                    .registerProvider(rl, new ExternalTextureProvider(
-                            TextureResources.from2dImage(() -> "mdm_jacket/" + hash, image)));
+            // from2dImage が GPU 転送を完了するので元 NativeImage は即閉じ、GPU 側は eviction 時に自前で close する。
+            final TextureResources resources;
+            try {
+                resources = TextureResources.from2dImage(() -> "mdm_jacket/" + hash, image);
+            } finally {
+                image.close();
+                imageClosed = true;
+            }
+            try {
+                Minecraft.getInstance().getTextureManager()
+                        .registerProvider(rl, new ExternalTextureProvider(resources));
+            } catch (final Throwable t) {
+                resources.close();
+                throw t;
+            }
+            final TextureResources prev = READY_RESOURCES.put(hash, resources);
+            if (prev != null) {
+                prev.close();
+            }
             *///?} elif >=1.21.11 {
             // 26.1.2 の DynamicTexture は Supplier<String> ラベルを要求する (1.21.1 の NativeImage 単独形とは別)。
             Minecraft.getInstance().getTextureManager()
@@ -289,7 +311,9 @@ public final class JacketCache {
             readyPixels += (long) w * h;
             evictIfNeeded();
         } catch (final Throwable t) {
-            image.close();
+            if (!imageClosed) {
+                image.close();
+            }
             markFailed(hash);
         } finally {
             PENDING.remove(hash);
@@ -305,7 +329,9 @@ public final class JacketCache {
             if (!it.hasNext()) {
                 break;
             }
-            final Jacket evicted = it.next().getValue();
+            final var entry = it.next();
+            final String evictedHash = entry.getKey();
+            final Jacket evicted = entry.getValue();
             //? if >=1.21.11 {
             final Identifier oldest = evicted.texture();
             //?} else {
@@ -319,6 +345,16 @@ public final class JacketCache {
             } catch (final Throwable ignored) {
                 // release 失敗は無視 (次回起動で GC される)
             }
+            //? if >=26.4 {
+            /*final TextureResources evictedRes = READY_RESOURCES.remove(evictedHash);
+            if (evictedRes != null) {
+                try {
+                    evictedRes.close();
+                } catch (final Throwable ignored) {
+                    // close 失敗は無視
+                }
+            }
+            *///?}
         }
     }
 

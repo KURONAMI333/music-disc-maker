@@ -43,7 +43,11 @@ public class AlbumJukeboxTickMixin {
     @Unique
     private static boolean musicdiscmaker$disabled = false;
 
+    //? if >=26.4 {
+    /*@Inject(method = "tickWithRecord", at = @At("TAIL"))
+    *///?} else {
     @Inject(method = "tick", at = @At("TAIL"))
+    //?}
     private static void musicdiscmaker$mirrorAlbum(Level level, BlockPos pos, BlockState state,
             JukeboxBlockEntity jukebox, CallbackInfo ci) {
         if (musicdiscmaker$disabled) {
