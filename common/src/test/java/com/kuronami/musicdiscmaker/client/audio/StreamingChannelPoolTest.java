@@ -68,29 +68,38 @@ class StreamingChannelPoolTest {
         assertEquals(1, StreamingChannelPool.effectiveMdmLimit(64, 0));
     }
 
+    /** Minecraft の sound pool debug 表示。26.4 で "Sounds: a/b + c/d" から "a/b static + c/d streaming" へ変わった。 */
+    private static String poolDebug(String staticPart, String streamingPart) {
+        //? if >=26.4 {
+        /*return staticPart + " static + " + streamingPart + " streaming";
+        *///?} else {
+        return "Sounds: " + staticPart + " + " + streamingPart;
+        //?}
+    }
+
     @Test
     void actualLimitComesFromMinecraftPoolDebugGetter() {
-        assertEquals(72, StreamingChannelPool.actualStreamingLimit("Sounds: 3/184 + 64/72"));
-        assertEquals(96, StreamingChannelPool.actualStreamingLimit("Sounds: 0/160 + 0/96"));
-        assertEquals(0, StreamingChannelPool.actualStreamingLimit("Sounds: 0/0 + 0/0"));
+        assertEquals(72, StreamingChannelPool.actualStreamingLimit(poolDebug("3/184", "64/72")));
+        assertEquals(96, StreamingChannelPool.actualStreamingLimit(poolDebug("0/160", "0/96")));
+        assertEquals(0, StreamingChannelPool.actualStreamingLimit(poolDebug("0/0", "0/0")));
     }
 
     @Test
     void malformedUninitializedAndOverflowDebugValuesDoNotFallBackToARecalculation() {
         assertEquals(0, StreamingChannelPool.actualStreamingLimit(null));
         assertEquals(0, StreamingChannelPool.actualStreamingLimit(""));
-        assertEquals(0, StreamingChannelPool.actualStreamingLimit("Sounds: 0/184 + 0/not-a-number"));
+        assertEquals(0, StreamingChannelPool.actualStreamingLimit(poolDebug("0/184", "0/not-a-number")));
         assertEquals(0, StreamingChannelPool.actualStreamingLimit("Localized: 0/184 + 0/72"));
-        assertEquals(0, StreamingChannelPool.actualStreamingLimit("Sounds: 0/184 + 0/2147483648"));
-        assertEquals(0, StreamingChannelPool.actualStreamingLimit("Sounds: 0/184 + 0/-1"));
+        assertEquals(0, StreamingChannelPool.actualStreamingLimit(poolDebug("0/184", "0/2147483648")));
+        assertEquals(0, StreamingChannelPool.actualStreamingLimit(poolDebug("0/184", "0/-1")));
     }
 
     @Test
     void actualUsedComesFromTheSameMinecraftPoolDebugGetter() {
-        assertEquals(64, StreamingChannelPool.actualStreamingUsed("Sounds: 3/184 + 64/72"));
-        assertEquals(0, StreamingChannelPool.actualStreamingUsed("Sounds: 0/160 + 0/96"));
+        assertEquals(64, StreamingChannelPool.actualStreamingUsed(poolDebug("3/184", "64/72")));
+        assertEquals(0, StreamingChannelPool.actualStreamingUsed(poolDebug("0/160", "0/96")));
         assertEquals(0, StreamingChannelPool.actualStreamingUsed(null));
-        assertEquals(0, StreamingChannelPool.actualStreamingUsed("Sounds: 0/184 + 0/not-a-number"));
+        assertEquals(0, StreamingChannelPool.actualStreamingUsed(poolDebug("0/184", "0/not-a-number")));
         assertEquals(0, StreamingChannelPool.actualStreamingUsed("Localized: 0/184 + 0/72"));
     }
 

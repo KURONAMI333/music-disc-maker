@@ -40,8 +40,10 @@ import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+//? if <26.4 {
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.event.RegisterRangeSelectItemModelPropertyEvent;
+//?}
 import net.neoforged.neoforge.client.gui.ConfigurationScreen;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 //? if >=1.21.11 {
@@ -104,10 +106,75 @@ public class MusicDiscMakerClient {
     }
     *///?}
 
+    //? if >=26.4 {
+    /*// 26.4 は client 側の登録がレジストリ方式になった (イベントではなく DeferredRegister を mod bus へ bind する)。
+    private static final net.neoforged.neoforge.client.registries.DependentDeferredRegister.MenuScreen MENU_SCREENS =
+            net.neoforged.neoforge.client.registries.DependentDeferredRegister.createMenuScreens(MusicDiscMaker.MODID);
+    private static final net.neoforged.neoforge.client.registries.DependentDeferredRegister.BlockEntityRenderers BLOCK_ENTITY_RENDERERS =
+            net.neoforged.neoforge.client.registries.DependentDeferredRegister.createBlockEntityRenderers(MusicDiscMaker.MODID);
+    private static final net.neoforged.neoforge.client.registries.DependentDeferredRegister.EntityRenderers ENTITY_RENDERERS =
+            net.neoforged.neoforge.client.registries.DependentDeferredRegister.createEntityRenderers(MusicDiscMaker.MODID);
+    private static final net.neoforged.neoforge.registries.DeferredRegister<com.mojang.serialization.MapCodec<? extends net.minecraft.client.renderer.item.properties.numeric.RangeSelectItemModelProperty>> RANGE_PROPERTIES =
+            net.neoforged.neoforge.registries.DeferredRegister.create(
+                    net.minecraft.client.core.registries.ClientRegistries.RANGE_SELECT_ITEM_MODEL_PROPERTY_TYPE,
+                    MusicDiscMaker.MODID);
+    private static final net.neoforged.neoforge.registries.DeferredRegister<com.mojang.serialization.MapCodec<? extends net.minecraft.client.color.item.ItemTintSource>> ITEM_TINT_SOURCES =
+            net.neoforged.neoforge.registries.DeferredRegister.create(
+                    net.minecraft.client.core.registries.ClientRegistries.ITEM_TINT_SOURCE_TYPE,
+                    MusicDiscMaker.MODID);
+
+    public MusicDiscMakerClient(ModContainer container, net.neoforged.bus.api.IEventBus modBus) {
+        // Allows NeoForge to create a config screen for this mod's configs.
+        container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+        MENU_SCREENS.register(modBus);
+        BLOCK_ENTITY_RENDERERS.register(modBus);
+        ENTITY_RENDERERS.register(modBus);
+        RANGE_PROPERTIES.register(modBus);
+        ITEM_TINT_SOURCES.register(modBus);
+        registerScreen(ModMenus.MUSIC_DISC_MAKER.getId().getPath(), MusicDiscMakerScreen::new);
+        registerScreen(ModMenus.GOLDEN_JUKEBOX.getId().getPath(), GoldenJukeboxScreen::new);
+        registerScreen(ModMenus.GOLDEN_JUKEBOX_CART.getId().getPath(), GoldenJukeboxScreen::new);
+        registerScreen(ModMenus.DISC_DYEING_TABLE.getId().getPath(), DiscDyeingTableScreen::new);
+        registerScreen(ModMenus.BOOMBOX.getId().getPath(), BoomboxScreen::new);
+        registerScreen(ModMenus.ALBUM.getId().getPath(), AlbumScreen::new);
+        registerScreen(ModMenus.GOLDEN_ALBUM.getId().getPath(), AlbumScreen::new);
+        registerScreen(ModMenus.SPEAKER.getId().getPath(), SpeakerScreen::new);
+        registerBer(ModBlockEntities.BOOMBOX.getId().getPath(), BoomboxBlockRenderer::new);
+        registerBer(ModBlockEntities.DISC_PEDESTAL.getId().getPath(), DiscPedestalRenderer::new);
+        registerBer(ModBlockEntities.SPEAKER.getId().getPath(), SpeakerBlockRenderer::new);
+        registerEntityRenderer(com.kuronami.musicdiscmaker.register.ModEntities.GOLDEN_JUKEBOX_MINECART.getId().getPath(),
+                com.kuronami.musicdiscmaker.client.render.GoldenJukeboxMinecartRenderer::new);
+        RANGE_PROPERTIES.register("variant", () -> VariantItemModelProperty.MAP_CODEC);
+        RANGE_PROPERTIES.register("playing", () -> BoomboxPlayingItemModelProperty.MAP_CODEC);
+        ITEM_TINT_SOURCES.register("disc_dye", () -> DiscDyeTintSource.MAP_CODEC);
+        ITEM_TINT_SOURCES.register("album_dye", () -> com.kuronami.musicdiscmaker.client.AlbumDyeTintSource.MAP_CODEC);
+    }
+    *///?} else {
     public MusicDiscMakerClient(ModContainer container) {
         // Allows NeoForge to create a config screen for this mod's configs.
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
     }
+    //?}
+
+    //? if >=26.4 {
+    /*private static <M extends net.minecraft.world.inventory.AbstractContainerMenu,
+            S extends net.minecraft.client.gui.screens.Screen
+            & net.minecraft.client.gui.screens.inventory.MenuAccess<M>> void registerScreen(
+            String name, net.minecraft.client.gui.screens.MenuScreens.ScreenConstructor<M, S> ctor) {
+        MENU_SCREENS.register(name, () -> ctor);
+    }
+
+    private static <B extends net.minecraft.world.level.block.entity.BlockEntity,
+            S extends net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState> void registerBer(
+            String name, net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<B, S> provider) {
+        BLOCK_ENTITY_RENDERERS.register(name, () -> provider);
+    }
+
+    private static <E extends net.minecraft.world.entity.Entity> void registerEntityRenderer(
+            String name, net.minecraft.client.renderer.entity.EntityRendererProvider<E> provider) {
+        ENTITY_RENDERERS.register(name, () -> provider);
+    }
+    *///?}
 
     //? if >=1.21.11 {
     @SubscribeEvent
@@ -137,6 +204,7 @@ public class MusicDiscMakerClient {
                 DeviceModelPoses.INSTANCE);
     }
 
+    //? if <26.4 {
     @SubscribeEvent
     static void onRegisterMenuScreens(RegisterMenuScreensEvent event) {
         event.register(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
@@ -148,6 +216,7 @@ public class MusicDiscMakerClient {
         event.register(ModMenus.GOLDEN_ALBUM.get(), AlbumScreen::new);
         event.register(ModMenus.SPEAKER.get(), SpeakerScreen::new);
     }
+    //?}
 
     /** ディスクのツールチップにジャケット画像を出すための factory (JacketTooltip→JacketClientTooltip)。 */
     @SubscribeEvent
@@ -160,6 +229,7 @@ public class MusicDiscMakerClient {
      * 26.1: 旧 {@code ItemProperties} は廃止され、items モデル JSON の range_dispatch +
      * カスタムプロパティ ({@link VariantItemModelProperty}) で表現する。
      */
+    //? if <26.4 {
     @SubscribeEvent
     static void onRegisterRangeProperties(RegisterRangeSelectItemModelPropertyEvent event) {
         event.register(id("variant"),
@@ -168,12 +238,14 @@ public class MusicDiscMakerClient {
         event.register(id("playing"),
                 BoomboxPlayingItemModelProperty.MAP_CODEC);
     }
+    //?}
 
     /**
      * 染色ディスクの tint 源。{@code items} モデル JSON の {@code tints} がこの id を引く。
      * <b>登録し忘れると色が出ないだけで、例外もログも出ない</b> (未登録の tintindex は
      * 白として扱われ、未染色と同じ見た目になる)。
      */
+    //? if <26.4 {
     @SubscribeEvent
     static void onRegisterItemTintSources(RegisterColorHandlersEvent.ItemTintSources event) {
         event.register(id("disc_dye"),
@@ -181,11 +253,13 @@ public class MusicDiscMakerClient {
         event.register(id("album_dye"),
                 com.kuronami.musicdiscmaker.client.AlbumDyeTintSource.MAP_CODEC);
     }
+    //?}
 
     /**
      * 設置されたブームボックスの取っ手を描く BER。<b>ここを登録し忘れると取っ手が消える</b>
      * (ブロックの模型は取っ手を持たない) が、例外もログも出ない。
      */
+    //? if <26.4 {
     @SubscribeEvent
     static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerBlockEntityRenderer(ModBlockEntities.BOOMBOX.get(), BoomboxBlockRenderer::new);
@@ -196,6 +270,7 @@ public class MusicDiscMakerClient {
         event.registerEntityRenderer(com.kuronami.musicdiscmaker.register.ModEntities.GOLDEN_JUKEBOX_MINECART.get(),
                 com.kuronami.musicdiscmaker.client.render.GoldenJukeboxMinecartRenderer::new);
     }
+    //?}
 
     /**
      * B5 (混在アルバムの先読み): MDM 再生が無い区間 (vanilla / 他 MOD ディスクの再生中) でも

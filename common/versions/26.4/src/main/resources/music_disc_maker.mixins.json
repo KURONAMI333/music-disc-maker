@@ -1,0 +1,27 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.kuronami.musicdiscmaker.mixin",
+  "compatibilityLevel": "JAVA_${java_version}",
+  "mixins": [
+    "JukeboxBlockEntityMixin"
+  ],
+  "client": [
+    "SoundPhysicsCategoryMixin",
+    "PocketJukeboxPlayerMixin",
+    "MixinItemStack",
+    "MixinVanillaJukeboxAudio",
+    "MixinNowPlayingPlaceholder",
+    "MixinTooltipJacketOrder",
+    "ClientTextTooltipAccessor",
+    "MixinClientLevelAudioBridge",
+    "IntegratedServerPlaybackClockMixin",
+    "BoomboxShoulderPoseMixin",
+    "MixinChannelPlayback",
+    "MixinSoundEngineReload"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

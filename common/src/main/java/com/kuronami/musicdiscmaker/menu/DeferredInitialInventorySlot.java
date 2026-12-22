@@ -17,7 +17,11 @@ class DeferredInitialInventorySlot extends Slot {
     private final BooleanSupplier deferred;
 
     DeferredInitialInventorySlot(Container container, int slot, int x, int y, BooleanSupplier deferred) {
+        //? if >=26.4 {
+        /*super(container, slot, x, y, Section.INVENTORY);
+        *///?} else {
         super(container, slot, x, y);
+        //?}
         this.deferred = deferred;
     }
 

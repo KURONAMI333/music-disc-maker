@@ -47,8 +47,16 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+//? if <26.4 {
 import net.fabricmc.fabric.api.client.rendering.v1.BlockEntityRendererRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
+//?} else {
+/*import net.minecraft.client.core.registries.BuiltInClientRegistries;
+import net.minecraft.client.core.registries.ClientRegistries;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+*///?}
 //? if >=26.1 {
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 //?} elif >=1.21.11 {
@@ -269,19 +277,20 @@ public class MusicDiscMakerFabricClient implements ClientModInitializer {
                 });
         *///?}
 
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*// 26.4 は MenuScreens が client レジストリ制になった (レジストリへ直接登録する)。
+        registerScreen(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
+        registerScreen(ModMenus.GOLDEN_JUKEBOX.get(), GoldenJukeboxScreen::new);
+        registerScreen(ModMenus.GOLDEN_JUKEBOX_CART.get(), GoldenJukeboxScreen::new);
+        registerScreen(ModMenus.DISC_DYEING_TABLE.get(), DiscDyeingTableScreen::new);
+        registerScreen(ModMenus.BOOMBOX.get(), BoomboxScreen::new);
+        registerScreen(ModMenus.ALBUM.get(), AlbumScreen::new);
+        registerScreen(ModMenus.GOLDEN_ALBUM.get(), AlbumScreen::new);
+        registerScreen(ModMenus.SPEAKER.get(), SpeakerScreen::new);
+        *///?} elif >=26.1 {
         // menu screen 登録。26.2 は vanilla MenuScreens.register が private だが fabric-api の
         // transitive access widener で mod から呼べる (旧 fabric-screen-handler-api の HandledScreens 相当)。
         MenuScreens.register(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
-        //?} elif >=1.21.2 {
-        /*        // menu screen 登録。vanilla MenuScreens.register は private だが fabric-api の
-        // transitive access widener で mod から呼べる。
-        MenuScreens.register(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
-        */
-        //?} else {
-        /*        MenuScreens.register(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
-        */
-        //?}
         MenuScreens.register(ModMenus.GOLDEN_JUKEBOX.get(), GoldenJukeboxScreen::new);
         MenuScreens.register(ModMenus.GOLDEN_JUKEBOX_CART.get(), GoldenJukeboxScreen::new);
         MenuScreens.register(ModMenus.DISC_DYEING_TABLE.get(), DiscDyeingTableScreen::new);
@@ -289,13 +298,42 @@ public class MusicDiscMakerFabricClient implements ClientModInitializer {
         MenuScreens.register(ModMenus.ALBUM.get(), AlbumScreen::new);
         MenuScreens.register(ModMenus.GOLDEN_ALBUM.get(), AlbumScreen::new);
         MenuScreens.register(ModMenus.SPEAKER.get(), SpeakerScreen::new);
+        //?} elif >=1.21.2 {
+        /*        // menu screen 登録。vanilla MenuScreens.register は private だが fabric-api の
+        // transitive access widener で mod から呼べる。
+        MenuScreens.register(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
+        MenuScreens.register(ModMenus.GOLDEN_JUKEBOX.get(), GoldenJukeboxScreen::new);
+        MenuScreens.register(ModMenus.GOLDEN_JUKEBOX_CART.get(), GoldenJukeboxScreen::new);
+        MenuScreens.register(ModMenus.DISC_DYEING_TABLE.get(), DiscDyeingTableScreen::new);
+        MenuScreens.register(ModMenus.BOOMBOX.get(), BoomboxScreen::new);
+        MenuScreens.register(ModMenus.ALBUM.get(), AlbumScreen::new);
+        MenuScreens.register(ModMenus.GOLDEN_ALBUM.get(), AlbumScreen::new);
+        MenuScreens.register(ModMenus.SPEAKER.get(), SpeakerScreen::new);
+        *///?} else {
+        /*        MenuScreens.register(ModMenus.MUSIC_DISC_MAKER.get(), MusicDiscMakerScreen::new);
+        MenuScreens.register(ModMenus.GOLDEN_JUKEBOX.get(), GoldenJukeboxScreen::new);
+        MenuScreens.register(ModMenus.GOLDEN_JUKEBOX_CART.get(), GoldenJukeboxScreen::new);
+        MenuScreens.register(ModMenus.DISC_DYEING_TABLE.get(), DiscDyeingTableScreen::new);
+        MenuScreens.register(ModMenus.BOOMBOX.get(), BoomboxScreen::new);
+        MenuScreens.register(ModMenus.ALBUM.get(), AlbumScreen::new);
+        MenuScreens.register(ModMenus.GOLDEN_ALBUM.get(), AlbumScreen::new);
+        MenuScreens.register(ModMenus.SPEAKER.get(), SpeakerScreen::new);
+        *///?}
 
         // 設置されたブームボックスの取っ手を描く BER。登録し忘れると取っ手が消えるが、
         // ブロックの模型は取っ手を持たないので例外もログも出ない。
+        //? if >=26.4 {
+        /*// 26.4 は renderer provider も client レジストリ制 (fabric の registry helper は廃止)。
+        registerBer(ModBlockEntities.BOOMBOX.get(), BoomboxBlockRenderer::new);
+        registerBer(ModBlockEntities.DISC_PEDESTAL.get(), DiscPedestalRenderer::new);
+        registerBer(ModBlockEntities.SPEAKER.get(), SpeakerBlockRenderer::new);
+        registerEntityRenderer(ModEntities.GOLDEN_JUKEBOX_MINECART.get(), GoldenJukeboxMinecartRenderer::new);
+        *///?} else {
         BlockEntityRendererRegistry.register(ModBlockEntities.BOOMBOX.get(), BoomboxBlockRenderer::new);
         BlockEntityRendererRegistry.register(ModBlockEntities.DISC_PEDESTAL.get(), DiscPedestalRenderer::new);
         BlockEntityRendererRegistry.register(ModBlockEntities.SPEAKER.get(), SpeakerBlockRenderer::new);
         EntityRendererRegistry.register(ModEntities.GOLDEN_JUKEBOX_MINECART.get(), GoldenJukeboxMinecartRenderer::new);
+        //?}
         //? if >=26.1 {
         LevelRenderEvents.COLLECT_SUBMITS.register(context -> SpeakerLinkOutlineRenderer.submitModern(
                 context.poseStack(), context.submitNodeCollector(), context.levelState().cameraRenderState.pos));
@@ -341,6 +379,21 @@ public class MusicDiscMakerFabricClient implements ClientModInitializer {
         // NeoForge は RegisterRangeSelectItemModelPropertyEvent、Fabric は vanilla の LateBoundIdMapper
         // (RangeSelectItemModelProperties.ID_MAPPER・fabric-api の transitive access widener で可視) へ直接 put する。
         // client init は資源リロード (item model パース) より前に走るので put のタイミングは安全。
+        //? if >=26.4 {
+        /*// 26.4 は ID_MAPPER が消え、どちらも client レジストリへ直接登録する。
+        Registry.register(BuiltInClientRegistries.RANGE_SELECT_ITEM_MODEL_PROPERTY_TYPE,
+                ResourceKey.create(ClientRegistries.RANGE_SELECT_ITEM_MODEL_PROPERTY_TYPE, id("variant")),
+                VariantItemModelProperty.MAP_CODEC);
+        Registry.register(BuiltInClientRegistries.RANGE_SELECT_ITEM_MODEL_PROPERTY_TYPE,
+                ResourceKey.create(ClientRegistries.RANGE_SELECT_ITEM_MODEL_PROPERTY_TYPE, id("playing")),
+                BoomboxPlayingItemModelProperty.MAP_CODEC);
+        Registry.register(BuiltInClientRegistries.ITEM_TINT_SOURCE_TYPE,
+                ResourceKey.create(ClientRegistries.ITEM_TINT_SOURCE_TYPE, id("disc_dye")),
+                DiscDyeTintSource.MAP_CODEC);
+        Registry.register(BuiltInClientRegistries.ITEM_TINT_SOURCE_TYPE,
+                ResourceKey.create(ClientRegistries.ITEM_TINT_SOURCE_TYPE, id("album_dye")),
+                AlbumDyeTintSource.MAP_CODEC);
+        *///?} else {
         RangeSelectItemModelProperties.ID_MAPPER.put(
                 id("variant"),
                 VariantItemModelProperty.MAP_CODEC);
@@ -356,6 +409,7 @@ public class MusicDiscMakerFabricClient implements ClientModInitializer {
         ItemTintSources.ID_MAPPER.put(
                 id("album_dye"),
                 AlbumDyeTintSource.MAP_CODEC);
+        //?}
         //?} elif >=1.21 {
         /*        // custom disc の texture variant を曲名+アーティストから決定的に選ぶ。
         // 返り値 (index+0.5)/VARIANTS が model override の threshold (i/VARIANTS) に対応。
@@ -602,6 +656,38 @@ public class MusicDiscMakerFabricClient implements ClientModInitializer {
         // 先読み判定を回すための client tick 源。先読みを持たない帯では口が no-op になる。
         ClientTickEvents.END_CLIENT_TICK.register(client -> ClientPlaybackManager.mixedAlbumTick());
     }
+
+    //? if >=26.4 {
+    /*private static <M extends net.minecraft.world.inventory.AbstractContainerMenu,
+            U extends net.minecraft.client.gui.screens.Screen
+            & net.minecraft.client.gui.screens.inventory.MenuAccess<M>> void registerScreen(
+            net.minecraft.world.inventory.MenuType<M> type,
+            net.minecraft.client.gui.screens.MenuScreens.ScreenConstructor<M, U> ctor) {
+        final Identifier key = java.util.Objects.requireNonNull(
+                BuiltInRegistries.MENU.getKey(type));
+        Registry.register(BuiltInClientRegistries.MENU_SCREEN,
+                ResourceKey.create(ClientRegistries.MENU_SCREEN, key), ctor);
+    }
+
+    private static <B extends net.minecraft.world.level.block.entity.BlockEntity,
+            S extends net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState> void registerBer(
+            net.minecraft.world.level.block.entity.BlockEntityType<? extends B> type,
+            net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<B, S> provider) {
+        final Identifier key = java.util.Objects.requireNonNull(
+                BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type));
+        Registry.register(BuiltInClientRegistries.BLOCK_ENTITY_RENDERER,
+                ResourceKey.create(ClientRegistries.BLOCK_ENTITY_RENDERER, key), provider);
+    }
+
+    private static <E extends net.minecraft.world.entity.Entity> void registerEntityRenderer(
+            net.minecraft.world.entity.EntityType<E> type,
+            net.minecraft.client.renderer.entity.EntityRendererProvider<E> provider) {
+        final Identifier key = java.util.Objects.requireNonNull(
+                BuiltInRegistries.ENTITY_TYPE.getKey(type));
+        Registry.register(BuiltInClientRegistries.ENTITY_RENDERER,
+                ResourceKey.create(ClientRegistries.ENTITY_RENDERER, key), provider);
+    }
+    *///?}
 }
 
 

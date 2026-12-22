@@ -21,6 +21,15 @@ import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
+import java.util.function.Consumer;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.MenuProvider;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+//? if >=26.4 {
+/*import net.neoforged.neoforge.common.extensions.IMenuProviderExtension;
+*///?}
 
 /**
  * NeoForge 実装: extended menu (BlockPos を client ctor へ運ぶ)。
@@ -41,7 +50,7 @@ public class NeoForgeMenuHelper implements IMenuHelper {
 
     @Override
     public void openMusicDiscMakerMenu(ServerPlayer player, BlockPos pos) {
-        player.openMenu(new SimpleMenuProvider((id, inv, p) -> {
+        openWithData(player, new SimpleMenuProvider((id, inv, p) -> {
             final BlockEntity be = player.level().getBlockEntity(pos);
             return be instanceof MusicDiscMakerBlockEntity maker
                     ? new MusicDiscMakerMenu(id, inv, maker)
@@ -61,7 +70,7 @@ public class NeoForgeMenuHelper implements IMenuHelper {
 
     @Override
     public void openGoldenJukeboxMenu(ServerPlayer player, BlockPos pos) {
-        player.openMenu(new SimpleMenuProvider((id, inv, p) -> {
+        openWithData(player, new SimpleMenuProvider((id, inv, p) -> {
             final BlockEntity be = player.level().getBlockEntity(pos);
             return be instanceof GoldenJukeboxBlockEntity jukebox
                     ? new GoldenJukeboxMenu(id, inv, jukebox)
@@ -85,7 +94,7 @@ public class NeoForgeMenuHelper implements IMenuHelper {
 
     @Override
     public void openSpeakerMenu(ServerPlayer player, BlockPos pos) {
-        player.openMenu(new SimpleMenuProvider((id, inv, p) -> {
+        openWithData(player, new SimpleMenuProvider((id, inv, p) -> {
             final BlockEntity be = player.level().getBlockEntity(pos);
             return be instanceof SpeakerBlockEntity table
                     ? new SpeakerMenu(id, inv, table)
@@ -105,7 +114,7 @@ public class NeoForgeMenuHelper implements IMenuHelper {
 
     @Override
     public void openDiscDyeingTableMenu(ServerPlayer player, BlockPos pos) {
-        player.openMenu(new SimpleMenuProvider((id, inv, p) -> {
+        openWithData(player, new SimpleMenuProvider((id, inv, p) -> {
             final BlockEntity be = player.level().getBlockEntity(pos);
             return be instanceof DiscDyeingTableBlockEntity table
                     ? new DiscDyeingTableMenu(id, inv, table)
@@ -125,7 +134,7 @@ public class NeoForgeMenuHelper implements IMenuHelper {
                 && !(player.level().getBlockEntity(source.pos()) instanceof BoomboxBlockEntity)) {
             return;
         }
-        player.openMenu(new SimpleMenuProvider(
+        openWithData(player, new SimpleMenuProvider(
                 (id, inv, p) -> new BoomboxMenu(id, inv, source),
                 Component.translatable("block.music_disc_maker.boombox")),
                 buf -> BoomboxSource.STREAM_CODEC.encode(buf, source));
@@ -139,7 +148,7 @@ public class NeoForgeMenuHelper implements IMenuHelper {
 
     @Override
     public void openAlbumMenu(ServerPlayer player, BoomboxSource source) {
-        player.openMenu(new SimpleMenuProvider((id, inv, p) -> AlbumMenu.forHeld(id, inv, source),
+        openWithData(player, new SimpleMenuProvider((id, inv, p) -> AlbumMenu.forHeld(id, inv, source),
                 AlbumMenu.title(player, source)),
                 buf -> BoomboxSource.STREAM_CODEC.encode(buf, source));
     }
@@ -156,9 +165,44 @@ public class NeoForgeMenuHelper implements IMenuHelper {
         if (cart.isRemoved()) {
             return;
         }
-        player.openMenu(new SimpleMenuProvider(
+        openWithData(player, new SimpleMenuProvider(
                 (id, inv, p) -> new com.kuronami.musicdiscmaker.menu.GoldenJukeboxMenu(id, inv, cart.jukebox()),
                 Component.translatable("entity.music_disc_maker.golden_jukebox_minecart")),
                 buf -> buf.writeVarInt(cart.getId()));
     }
+
+    //? if >=26.4 {
+    /*/^*
+     * 26.4 は {@code ServerPlayer#openMenu(MenuProvider, Consumer)} が無くなり、
+     * client へ渡す追加データは {@link IMenuProviderExtension#writeClientSideData} を
+     * 実装した MenuProvider が書く形になった。呼び出し側は従来どおり consumer を渡せる。
+     ^/
+    private static void openWithData(ServerPlayer player, MenuProvider provider,
+            Consumer<RegistryFriendlyByteBuf> writer) {
+        player.openMenu(new WithClientData(provider, writer));
+    }
+
+    private record WithClientData(MenuProvider delegate, Consumer<RegistryFriendlyByteBuf> writer)
+            implements MenuProvider, IMenuProviderExtension {
+        @Override
+        public Component getDisplayName() {
+            return delegate.getDisplayName();
+        }
+
+        @Override
+        public AbstractContainerMenu createMenu(int id, Inventory inventory, Player player) {
+            return delegate.createMenu(id, inventory, player);
+        }
+
+        @Override
+        public void writeClientSideData(AbstractContainerMenu menu, RegistryFriendlyByteBuf buffer) {
+            writer.accept(buffer);
+        }
+    }
+    *///?} else {
+    private static void openWithData(ServerPlayer player, MenuProvider provider,
+            Consumer<RegistryFriendlyByteBuf> writer) {
+        player.openMenu(provider, writer);
+    }
+    //?}
 }

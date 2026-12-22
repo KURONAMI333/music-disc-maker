@@ -13,13 +13,12 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 //? if >=1.21.11 {
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 //?} else {
 /*import net.minecraft.resources.ResourceLocation;
 *///?}
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
+import com.kuronami.musicdiscmaker.MathCompat;
 import net.minecraft.world.entity.player.Inventory;
 
 /** 固定speakerの音量を調整する画面。 */
@@ -83,8 +82,19 @@ public final class SpeakerScreen extends AbstractContainerScreen<SpeakerMenu> {
     }
     *///?}
 
+    //? if >=26.4 {
+    /*@Override
+    public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
+        drawPanel(graphics);
+    }
+
     @Override
-    //? if >=26.1 {
+    protected void extractLabels(GuiGraphicsExtractor graphics) {
+        graphics.text(font, title, 14, 14, 0xFFFFFFFF, false);
+    }
+    *///?} elif >=26.1 {
+    @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
         drawPanel(graphics);
@@ -93,17 +103,18 @@ public final class SpeakerScreen extends AbstractContainerScreen<SpeakerMenu> {
     @Override
     protected void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         graphics.text(font, title, 14, 14, 0xFFFFFFFF, false);
+    }
     //?} else {
-/*    protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
+    /*@Override
+    protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
         drawPanel(graphics);
     }
 
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         graphics.drawString(font, title, 14, 14, 0xFFFFFF, false);
-*/
-    //?}
     }
+    *///?}
 
     //? if >=26.1 {
     private void drawPanel(GuiGraphicsExtractor graphics) {
@@ -111,7 +122,7 @@ public final class SpeakerScreen extends AbstractContainerScreen<SpeakerMenu> {
     /*private void drawPanel(GuiGraphics graphics) {
     *///?}
         //? if >=1.21.11 {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, PANEL_TEXTURE, leftPos, topPos,
+        graphics.blit(GuiPipelineCompat.TEXTURED, PANEL_TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, imageHeight, imageWidth, imageHeight);
         //?} else {
         /*GuiTextureBlit.blit(graphics, PANEL_TEXTURE, leftPos, topPos, 0.0F, 0.0F,
@@ -126,8 +137,8 @@ public final class SpeakerScreen extends AbstractContainerScreen<SpeakerMenu> {
         private int pendingTicks;
 
         VolumeSlider(int x, int y, int initial) {
-            super(x, y, SpeakerScreenLayout.SLIDER_WIDTH, 20, Component.empty(), Mth.clamp(initial, 0, 200) / 200.0D);
-            current = Mth.clamp(initial, 0, 200);
+            super(x, y, SpeakerScreenLayout.SLIDER_WIDTH, 20, Component.empty(), MathCompat.clamp(initial, 0, 200) / 200.0D);
+            current = MathCompat.clamp(initial, 0, 200);
             updateMessage();
         }
 
@@ -135,13 +146,13 @@ public final class SpeakerScreen extends AbstractContainerScreen<SpeakerMenu> {
             // A newer edit by another player may replace our value before it is echoed.
             if (pendingVolume != null && next != pendingVolume && pendingTicks-- > 0) return;
             pendingVolume = null;
-            current = Mth.clamp(next, 0, 200);
+            current = MathCompat.clamp(next, 0, 200);
             value = current / 200.0D;
             updateMessage();
         }
 
         private int computed() {
-            return Mth.clamp((int) Math.round(value * 100.0D), 0, 100) * 2;
+            return MathCompat.clamp((int) Math.round(value * 100.0D), 0, 100) * 2;
         }
 
         @Override protected void updateMessage() {

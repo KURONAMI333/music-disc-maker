@@ -194,7 +194,11 @@ public class SpeakerBlockEntity extends BlockEntity {
     }
 
     @Override
-    //? if >=1.21.2 {
+    //? if >=26.4 {
+    /*public CompoundTag getUpdateTag(net.minecraft.core.HolderGetter.Provider registries) {
+        return saveCustomOnly(registries);
+    }
+    *///?} elif >=1.21.2 {
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
         return saveCustomOnly(registries);
     }

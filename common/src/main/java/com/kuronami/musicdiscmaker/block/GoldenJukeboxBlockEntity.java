@@ -66,7 +66,7 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.Mth;
+import com.kuronami.musicdiscmaker.MathCompat;
 import net.minecraft.world.Container;
 import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.WorldlyContainer;
@@ -183,7 +183,9 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
     //?}
 
     // ── server 揮発 ──
-    //? if >=1.21 {
+    //? if >=26.4 {
+    /*private final JukeboxSongPlayer songPlayer = new JukeboxSongPlayer(this::onSongChanged, this.getBlockPos(), () -> false);
+    *///?} elif >=1.21 {
     private final JukeboxSongPlayer songPlayer = new JukeboxSongPlayer(this::onSongChanged, this.getBlockPos());
     //?} else {
     //?}
@@ -887,14 +889,14 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
     // ── 設定変更 (GUI から C2S 経由) ──
 
     public void setRangeBlocks(int value) {
-        this.rangeBlocks = Mth.clamp(value, RANGE_MIN, RANGE_MAX);
+        this.rangeBlocks = MathCompat.clamp(value, RANGE_MIN, RANGE_MAX);
         // 可聴範囲は client 側 BE から tick で live 再読され、変化時にチャンネルの減衰半径 (OpenAL の
         // max distance) をライブ更新する (音量と同じ即反映)。再ストリーム不要 = sync のみ。
         sync();
     }
 
     public void setVolumePercent(int value) {
-        this.volumePercent = Mth.clamp(value, VOLUME_MIN, VOLUME_MAX);
+        this.volumePercent = MathCompat.clamp(value, VOLUME_MIN, VOLUME_MAX);
         // 音量は client 側 BE から tick で live 再読されるので再ブロードキャスト不要。
         sync();
     }
@@ -1004,7 +1006,7 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
         }
         final long duration = trackDurationMs();
         //? if >=1.21 {
-        final long clamped = Mth.clamp(offsetMs, 0L, duration);
+        final long clamped = MathCompat.clamp(offsetMs, 0L, duration);
         //?} else {
 /*        final long clamped = Math.max(0L, Math.min(offsetMs, duration));
         */
@@ -1769,8 +1771,8 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
         //? if >=1.21.11 {
         ContainerHelper.loadAllItems(input, items);
         this.sourceId = parseSourceIdentity(input.getStringOr("source_id", ""));
-        this.rangeBlocks = Mth.clamp(input.getIntOr("range", RANGE_DEFAULT), RANGE_MIN, RANGE_MAX);
-        this.volumePercent = Mth.clamp(input.getIntOr("volume", VOLUME_DEFAULT), VOLUME_MIN, VOLUME_MAX);
+        this.rangeBlocks = MathCompat.clamp(input.getIntOr("range", RANGE_DEFAULT), RANGE_MIN, RANGE_MAX);
+        this.volumePercent = MathCompat.clamp(input.getIntOr("volume", VOLUME_DEFAULT), VOLUME_MIN, VOLUME_MAX);
         this.repeat = input.getBooleanOr("repeat", false);
         this.shuffle = input.getBooleanOr("shuffle", false);
         this.shuffleSeed = input.getLongOr("shuffleSeed", 0L);
@@ -1779,8 +1781,8 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
         //?} elif >=1.21 {
 /*        ContainerHelper.loadAllItems(tag.getCompound("inventory"), items, registries);
         this.sourceId = parseSourceIdentity(tag.getString("source_id"));
-        this.rangeBlocks = tag.contains("range") ? Mth.clamp(tag.getInt("range"), RANGE_MIN, RANGE_MAX) : RANGE_DEFAULT;
-        this.volumePercent = tag.contains("volume") ? Mth.clamp(tag.getInt("volume"), VOLUME_MIN, VOLUME_MAX) : VOLUME_DEFAULT;
+        this.rangeBlocks = tag.contains("range") ? MathCompat.clamp(tag.getInt("range"), RANGE_MIN, RANGE_MAX) : RANGE_DEFAULT;
+        this.volumePercent = tag.contains("volume") ? MathCompat.clamp(tag.getInt("volume"), VOLUME_MIN, VOLUME_MAX) : VOLUME_DEFAULT;
         this.repeat = tag.getBoolean("repeat");
         this.shuffle = tag.getBoolean("shuffle");
         this.shuffleSeed = tag.getLong("shuffleSeed");
@@ -1792,9 +1794,9 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
         //?} else {
 /*        ContainerHelper.loadAllItems(tag.getCompound("inventory"), items);
         this.sourceId = parseSourceIdentity(tag.getString("source_id"));
-        this.rangeBlocks = tag.contains("range") ? Mth.clamp(tag.getInt("range"), RANGE_MIN, RANGE_MAX) : RANGE_DEFAULT;
+        this.rangeBlocks = tag.contains("range") ? MathCompat.clamp(tag.getInt("range"), RANGE_MIN, RANGE_MAX) : RANGE_DEFAULT;
         this.volumePercent = tag.contains("volume")
-                ? Mth.clamp(tag.getInt("volume"), VOLUME_MIN, VOLUME_MAX) : VOLUME_DEFAULT;
+                ? MathCompat.clamp(tag.getInt("volume"), VOLUME_MIN, VOLUME_MAX) : VOLUME_DEFAULT;
         this.repeat = tag.getBoolean("repeat");
         this.shuffle = tag.getBoolean("shuffle");
         this.shuffleSeed = tag.getLong("shuffleSeed");
@@ -1966,7 +1968,10 @@ public class GoldenJukeboxBlockEntity extends BlockEntity implements WorldlyCont
     }
 
     @Override
-    //? if >=1.21.2 {
+    //? if >=26.4 {
+    /*public CompoundTag getUpdateTag(net.minecraft.core.HolderGetter.Provider registries) {
+        final CompoundTag tag = saveCustomOnly(registries);
+    *///?} elif >=1.21.2 {
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
         final CompoundTag tag = saveCustomOnly(registries);
     //?} elif >=1.21 {

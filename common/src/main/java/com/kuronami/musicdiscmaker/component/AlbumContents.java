@@ -353,7 +353,11 @@ public record AlbumContents(List<ItemStack> discs) {
             throw new DecoderException("music_disc_maker: truncated album payload");
         }
         final ByteBuf slice = input.readSlice(size);
+        //? if >=26.4 {
+        /*final RegistryFriendlyByteBuf limited = new RegistryFriendlyByteBuf(slice, input.registries(), input.ids());
+        *///?} else {
         final RegistryFriendlyByteBuf limited = new RegistryFriendlyByteBuf(slice, input.registryAccess());
+        //?}
         final AlbumContents decoded = RAW_STREAM_CODEC.decode(limited);
         if (limited.isReadable()) {
             throw new DecoderException("music_disc_maker: trailing bytes in album payload");
@@ -366,7 +370,11 @@ public record AlbumContents(List<ItemStack> discs) {
         // Netty 側の最大 capacity も同じ境界へ固定し、確保の時点から 2 MiB を越えさせない。
         final ByteBuf scratch = output.alloc().buffer(256, WIRE_BYTE_LIMIT);
         try {
+            //? if >=26.4 {
+            /*final RegistryFriendlyByteBuf framed = new RegistryFriendlyByteBuf(scratch, output.registries(), output.ids());
+            *///?} else {
             final RegistryFriendlyByteBuf framed = new RegistryFriendlyByteBuf(scratch, output.registryAccess());
+            //?}
             try {
                 RAW_STREAM_CODEC.encode(framed, value);
             } catch (IndexOutOfBoundsException tooLarge) {

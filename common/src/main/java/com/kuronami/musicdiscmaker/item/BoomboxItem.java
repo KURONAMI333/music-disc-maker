@@ -23,7 +23,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
+//? if >=26.4 {
+/*import net.minecraft.world.level.block.sounds.BlockSoundSet;
+*///?} else {
 import net.minecraft.world.level.block.SoundType;
+//?}
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -127,9 +131,15 @@ public class BoomboxItem extends Item {
         if (level.getBlockEntity(pos) instanceof BoomboxBlockEntity boombox) {
             boombox.setStored(stack.copyWithCount(1));
         }
+        //? if >=26.4 {
+        /*final BlockSoundSet sound = state.getSounds(level);
+        level.playSound((Entity) null, pos, sound.placeSound().orElse(null), SoundSource.BLOCKS,
+                (sound.volume() + 1.0F) / 2.0F, sound.pitch() * 0.8F);
+        *///?} else {
         final SoundType sound = state.getSoundType();
         level.playSound((Entity) null, pos, sound.getPlaceSound(), SoundSource.BLOCKS,
                 (sound.getVolume() + 1.0F) / 2.0F, sound.getPitch() * 0.8F);
+        //?}
         final Player placer = context.getPlayer();
         if (placer != null && placer.getAbilities().instabuild) {
             BoomboxPlayback.separateDuplicate(stack);

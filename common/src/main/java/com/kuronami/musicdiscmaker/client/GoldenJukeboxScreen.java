@@ -47,7 +47,6 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 //?} else {
 //?}
 import net.minecraft.network.chat.CommonComponents;
@@ -61,7 +60,7 @@ import net.minecraft.resources.ResourceLocation;
 /*import net.minecraft.resources.ResourceLocation;
 *///?}
 import net.minecraft.util.FormattedCharSequence;
-import net.minecraft.util.Mth;
+import com.kuronami.musicdiscmaker.MathCompat;
 import net.minecraft.world.entity.player.Inventory;
 //? if >=1.21.11 {
 import net.minecraft.world.item.ItemStack;
@@ -120,7 +119,7 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
     *///?}
         if (w <= 0 || h <= 0) return;
         //? if >=1.21.11 {
-        g.blit(RenderPipelines.GUI_TEXTURED, Identifier.fromNamespaceAndPath(MusicDiscMaker.MODID, CONTROLS),
+        g.blit(GuiPipelineCompat.TEXTURED, Identifier.fromNamespaceAndPath(MusicDiscMaker.MODID, CONTROLS),
                 x, y, (float) u, (float) v, w, h, 256, 64);
         //?} elif >=1.21 {
         /*GuiTextureBlit.blit(g, ResourceLocation.fromNamespaceAndPath(MusicDiscMaker.MODID, CONTROLS),
@@ -481,12 +480,20 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
      * サブクラス側で明示的に呼ぶ (呼ばないとスロットのアイテムにホバーしても何も出ない)。
      */
     @Override
-    //? if >=26.1 {
+    //? if >=26.4 {
+    /*public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
+        // 持ち物の枠は他の MDM の画面と同じくバニラの画像から描く (2026-10-10 本人「その方が好都合」)。
+        // GUI を作り替えるリソースパックがバニラの画像を変えれば、ここも一緒に変わる。
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
+                0.0F, 0.0F, imageWidth, INVENTORY_FIRST_SLOT_Y - 14, 256, 256);
+        VanillaPlayerInventoryBackground.draw(graphics, leftPos, topPos + INVENTORY_FIRST_SLOT_Y);
+    *///?} elif >=26.1 {
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
         // 持ち物の枠は他の MDM の画面と同じくバニラの画像から描く (2026-10-10 本人「その方が好都合」)。
         // GUI を作り替えるリソースパックがバニラの画像を変えれば、ここも一緒に変わる。
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, leftPos, topPos,
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, INVENTORY_FIRST_SLOT_Y - 14, 256, 256);
         VanillaPlayerInventoryBackground.draw(graphics, leftPos, topPos + INVENTORY_FIRST_SLOT_Y);
     //?} elif >=1.21.11 {
@@ -497,7 +504,7 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
 
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
-        g.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, leftPos, topPos,
+        g.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, INVENTORY_FIRST_SLOT_Y - 14, 256, 256);
         VanillaPlayerInventoryBackground.draw(g, leftPos, topPos + INVENTORY_FIRST_SLOT_Y);
     *///?} else {
@@ -508,7 +515,10 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
     }
 
     @Override
-    //? if >=26.1 {
+    //? if >=26.4 {
+    /*protected void extractLabels(GuiGraphicsExtractor g) {
+        // ブロック名タイトルは出さず (super は呼ばない)、ヘッダはディスク + 2 行のトラック情報に専念する。
+    *///?} elif >=26.1 {
     protected void extractLabels(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         // ブロック名タイトルは出さず (super は呼ばない)、ヘッダはディスク + 2 行のトラック情報に専念する。
     //?} else {
@@ -855,7 +865,9 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
         // 脇役スライダー: 金の transport に負ける暗く低コントラストな見た目のまま、
         // ラベルがバー内に読める太さ (溝を全高) で自前描画する。バニラの明るい widget は使わない。
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*public void extractWidgetRenderState(GuiGraphicsExtractor g) {
+        *///?} elif >=26.1 {
         public void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         //?} else {
         /*public void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
@@ -870,7 +882,11 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
             final int fillW = (int) Math.round(this.value * (w - 2));
             control(g, x + 1, y + 1, 0, 16, fillW, h - 2);
             final int knobX = x + (int) Math.round(this.value * (w - 4));
+            //? if >=26.4 {
+            /*control(g, knobX, y, isHighlighted() ? 8 : 0, 32, 4, h);
+            *///?} else {
             control(g, knobX, y, isHoveredOrFocused() ? 8 : 0, 32, 4, h);
+            //?}
             // ラベル (バー内に読めるよう影付き・中央)。
             final var font = net.minecraft.client.Minecraft.getInstance().font;
             final int tw = font.width(getMessage());
@@ -894,7 +910,7 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                     : keyCode == GLFW.GLFW_KEY_LEFT ? -1 : 0;
         *///?}
             if (dir != 0) {
-                final int nv = Mth.clamp(current + dir, min, max);
+                final int nv = MathCompat.clamp(current + dir, min, max);
                 if (nv != current) {
                     this.value = (nv - min) / (double) (max - min);
                     applyValue();     // current 更新 (+ 非 defer なら onChange 発火)
@@ -960,7 +976,11 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
         }
 
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*protected void extractContents(GuiGraphicsExtractor g) {
+            // スプライトのみ描画。widget 背景を描かないので focus/hover の四角は出ない
+            // (AbstractButton の extractWidgetRenderState は extractContents + handleCursor のみ)。
+        *///?} elif >=26.1 {
         protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
             // スプライトのみ描画。widget 背景を描かないので focus/hover の四角は出ない
             // (AbstractButton の extractWidgetRenderState は extractContents + handleCursor のみ)。
@@ -979,7 +999,7 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                 //? if >=1.21.11 {
                 final Identifier sprite = Identifier.fromNamespaceAndPath(
                         MusicDiscMaker.MODID, SPRITE_ROOT + transportSprite);
-                g.blit(RenderPipelines.GUI_TEXTURED, sprite, ix, iy, 0.0F, 0.0F,
+                g.blit(GuiPipelineCompat.TEXTURED, sprite, ix, iy, 0.0F, 0.0F,
                         spriteSize, spriteSize, spriteSize, spriteSize);
                 //?} elif >=1.21 {
                 /*final ResourceLocation sprite = ResourceLocation.fromNamespaceAndPath(
@@ -995,7 +1015,7 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                 return;
             }
             //? if >=1.21.11 {
-            g.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, ix, iy, (float) u, (float) v,
+            g.blit(GuiPipelineCompat.TEXTURED, TEXTURE, ix, iy, (float) u, (float) v,
                     spriteSize, spriteSize, 256, 256);
             //?} else {
             /*GuiTextureBlit.blit(g, TEXTURE, ix, iy, (float) u, (float) v, spriteSize, spriteSize, 256, 256);
@@ -1038,7 +1058,7 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
                 if (synced || System.currentTimeMillis() > pendingDeadlineMs) {
                     pendingSeek = false;
                 } else {
-                    return dur > 0L ? Mth.clamp(pendingSeekMs / (double) dur, 0.0, 1.0) : 0.0;
+                    return dur > 0L ? MathCompat.clamp(pendingSeekMs / (double) dur, 0.0, 1.0) : 0.0;
                 }
             }
             return liveFraction();
@@ -1050,15 +1070,17 @@ public class GoldenJukeboxScreen extends AbstractContainerScreen<GoldenJukeboxMe
             if (dur <= 0L) {
                 return 0.0;
             }
-            return Mth.clamp(be.currentElapsedMs() / (double) dur, 0.0, 1.0);
+            return MathCompat.clamp(be.currentElapsedMs() / (double) dur, 0.0, 1.0);
         }
 
         private void setFromMouse(double mouseX) {
-            if (width > 0) scrubFraction = Mth.clamp((mouseX - getX()) / (double) width, 0.0, 1.0);
+            if (width > 0) scrubFraction = MathCompat.clamp((mouseX - getX()) / (double) width, 0.0, 1.0);
         }
 
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*protected void extractWidgetRenderState(GuiGraphicsExtractor g) {
+        *///?} elif >=26.1 {
         protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         //?} else {
         /*protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {

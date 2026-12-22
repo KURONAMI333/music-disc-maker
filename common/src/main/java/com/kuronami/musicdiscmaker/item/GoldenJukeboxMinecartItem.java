@@ -14,7 +14,9 @@ import net.minecraft.core.dispenser.DispenseItemBehavior;
 //? if <1.21 {
 /*import net.minecraft.core.BlockSource;
 *///?}
-//? if >=1.21.11 {
+//? if >=26.4 {
+/*import net.minecraft.world.entity.EntitySpawnReason;
+*///?} elif >=1.21.11 {
 import net.minecraft.core.dispenser.MinecartDispenseItemBehavior;
 import net.minecraft.world.entity.EntitySpawnReason;
 //?}
@@ -52,7 +54,8 @@ public class GoldenJukeboxMinecartItem extends Item {
 
     public GoldenJukeboxMinecartItem(Item.Properties properties) {
         super(properties);
-        //? if >=1.21.11 {
+        //? if >=26.4 {
+        //?} elif >=1.21.11 {
         DispenserBlock.registerBehavior(this,
                 new MinecartDispenseItemBehavior(ModEntities.GOLDEN_JUKEBOX_MINECART.get()));
         //?} else {
@@ -74,9 +77,14 @@ public class GoldenJukeboxMinecartItem extends Item {
         final double yOffset = rail.isSlope() ? 0.5 : 0.0;
         if (level instanceof ServerLevel serverLevel) {
             final Vec3 spawn = new Vec3(pos.getX() + 0.5, pos.getY() + 0.0625 + yOffset, pos.getZ() + 0.5);
+            //? if >=26.4 {
+            /*final GoldenJukeboxMinecartEntity cart = (GoldenJukeboxMinecartEntity) AbstractMinecart.createMinecart(
+                    serverLevel, spawn.x, spawn.y, spawn.z, EntitySpawnReason.DISPENSER, stack, context.getPlayer());
+            *///?} else {
             final GoldenJukeboxMinecartEntity cart = AbstractMinecart.createMinecart(serverLevel,
                     spawn.x, spawn.y, spawn.z, ModEntities.GOLDEN_JUKEBOX_MINECART.get(),
                     EntitySpawnReason.DISPENSER, stack, context.getPlayer());
+            //?}
             if (cart == null) {
                 return InteractionResult.FAIL;
             }

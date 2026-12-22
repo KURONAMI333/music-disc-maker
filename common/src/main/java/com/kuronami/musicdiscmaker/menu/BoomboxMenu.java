@@ -416,7 +416,13 @@ public class BoomboxMenu extends AbstractContainerMenu {
     }
 
     private final class MediaSlot extends Slot {
-        MediaSlot(Container container, int slot, int x, int y) { super(container, slot, x, y); }
+        MediaSlot(Container container, int slot, int x, int y) {
+            //? if >=26.4 {
+            /*super(container, slot, x, y, Section.CONTAINER);
+            *///?} else {
+            super(container, slot, x, y);
+            //?}
+        }
         @Override public boolean mayPlace(@NotNull ItemStack stack) { return mayStore(stack); }
         @Override public int getMaxStackSize() { return 1; }
     }

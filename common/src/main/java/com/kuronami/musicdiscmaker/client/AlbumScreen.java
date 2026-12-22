@@ -15,7 +15,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 /*import net.minecraft.client.gui.GuiGraphics;
 *///?}
 //? if >=1.21.11 {
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 //?} else {
 /*import net.minecraft.resources.ResourceLocation;
@@ -71,16 +70,38 @@ public class AlbumScreen extends AbstractContainerScreen<AlbumMenu> {
 
     /** 開く時は革袋、閉じる時は本を置く短いバニラ音を使う。 */
     private static void playBinderSound(SoundEvent sound) {
+        //? if >=26.4 {
+        /*Minecraft.getInstance().getSoundManager().play(
+                SimpleSoundInstance.forUI(net.minecraft.core.Holder.direct(sound), 1.0F, 0.6F));
+        *///?} else {
         Minecraft.getInstance().getSoundManager().play(SimpleSoundInstance.forUI(sound, 1.0F, 0.6F));
+        //?}
     }
 
-    //? if >=26.1 {
+    //? if >=26.4 {
+    /*@Override
+    public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
+        graphics.blit(GuiPipelineCompat.TEXTURED, BACKGROUND, leftPos, topPos, 0.0F, 0.0F,
+                AlbumMenuLayout.IMAGE_WIDTH, topHeight(), 256, 256);
+        graphics.blit(GuiPipelineCompat.TEXTURED, BACKGROUND, leftPos,
+                topPos + topHeight(), 0.0F,
+                AlbumMenuLayout.PLAYER_INVENTORY_TEXTURE_Y, AlbumMenuLayout.IMAGE_WIDTH,
+                AlbumMenuLayout.PLAYER_INVENTORY_HEIGHT, 256, 256);
+    }
+
+    @Override
+    protected void extractLabels(GuiGraphicsExtractor graphics) {
+        graphics.text(font, visibleTitle(), titleLabelX, titleLabelY, 0xFF404040, false);
+        graphics.text(font, playerInventoryTitle, inventoryLabelX, inventoryLabelY, 0xFF404040, false);
+    }
+    *///?} elif >=26.1 {
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, BACKGROUND, leftPos, topPos, 0.0F, 0.0F,
+        graphics.blit(GuiPipelineCompat.TEXTURED, BACKGROUND, leftPos, topPos, 0.0F, 0.0F,
                 AlbumMenuLayout.IMAGE_WIDTH, topHeight(), 256, 256);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, BACKGROUND, leftPos,
+        graphics.blit(GuiPipelineCompat.TEXTURED, BACKGROUND, leftPos,
                 topPos + topHeight(), 0.0F,
                 AlbumMenuLayout.PLAYER_INVENTORY_TEXTURE_Y, AlbumMenuLayout.IMAGE_WIDTH,
                 AlbumMenuLayout.PLAYER_INVENTORY_HEIGHT, 256, 256);
@@ -94,9 +115,9 @@ public class AlbumScreen extends AbstractContainerScreen<AlbumMenu> {
     //?} elif >=1.21.11 {
     /*@Override
     protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, BACKGROUND, leftPos, topPos, 0.0F, 0.0F,
+        graphics.blit(GuiPipelineCompat.TEXTURED, BACKGROUND, leftPos, topPos, 0.0F, 0.0F,
                 AlbumMenuLayout.IMAGE_WIDTH, topHeight(), 256, 256);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, BACKGROUND, leftPos,
+        graphics.blit(GuiPipelineCompat.TEXTURED, BACKGROUND, leftPos,
                 topPos + topHeight(), 0.0F,
                 AlbumMenuLayout.PLAYER_INVENTORY_TEXTURE_Y, AlbumMenuLayout.IMAGE_WIDTH,
                 AlbumMenuLayout.PLAYER_INVENTORY_HEIGHT, 256, 256);

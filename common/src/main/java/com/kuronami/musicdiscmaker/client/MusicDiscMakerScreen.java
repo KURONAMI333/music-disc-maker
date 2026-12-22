@@ -36,7 +36,6 @@ import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.ChatFormatting;
-import net.minecraft.client.renderer.RenderPipelines;
 //?} else {
 //?}
 import net.minecraft.locale.Language;
@@ -402,10 +401,19 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
      * サブクラス側で明示的に呼ぶ (呼ばないとスロットのアイテムにホバーしても何も出ない)。
      */
     @Override
-    //? if >=26.1 {
+    //? if >=26.4 {
+    /*public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
+                0.0F, 0.0F, imageWidth, imageHeight, 256, 256);
+        // 在庫帯はバニラの generic_54 slice を外枠 (左右3px・下3px) と右下の斜めの角だけ除いて重畳する。
+        // スロット起点 (8,98) に slice 内セル (8,140) が一致する配置 (バニラと同じ幅 176)。
+        VanillaPlayerInventoryBackground.draw(graphics, leftPos + 3, topPos + 84,
+                3.0F, 126.0F, 170, 92);
+    *///?} elif >=26.1 {
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, leftPos, topPos,
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, imageHeight, 256, 256);
         // 在庫帯はバニラの generic_54 slice を外枠 (左右3px・下3px) と右下の斜めの角だけ除いて重畳する。
         // スロット起点 (8,98) に slice 内セル (8,140) が一致する配置 (バニラと同じ幅 176)。
@@ -419,7 +427,7 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
 
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
-        g.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, leftPos, topPos,
+        g.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, imageHeight, 256, 256);
         VanillaPlayerInventoryBackground.draw(g, leftPos + 3, topPos + 84,
                 3.0F, 126.0F, 170, 92);
@@ -436,10 +444,10 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
             final int ghostX = leftPos + MusicDiscMakerLayout.INPUT_X;
             final int ghostY = topPos + MusicDiscMakerLayout.INPUT_Y;
             //? if >=26.1 {
-            graphics.blit(RenderPipelines.GUI_TEXTURED, EMPTY_DISC_SHADOW, ghostX, ghostY,
+            graphics.blit(GuiPipelineCompat.TEXTURED, EMPTY_DISC_SHADOW, ghostX, ghostY,
                     0.0F, 0.0F, 16, 16, 16, 16);
             //?} elif >=1.21.11 {
-            /*g.blit(RenderPipelines.GUI_TEXTURED, EMPTY_DISC_SHADOW, ghostX, ghostY,
+            /*g.blit(GuiPipelineCompat.TEXTURED, EMPTY_DISC_SHADOW, ghostX, ghostY,
                     0.0F, 0.0F, 16, 16, 16, 16);
             *///?} else {
             /*GuiTextureBlit.blit(g, EMPTY_DISC_SHADOW, ghostX, ghostY,
@@ -452,7 +460,10 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
     private static final String[] SPINNER = {"|", "/", "-", "\\"};
 
     @Override
-    //? if >=26.1 {
+    //? if >=26.4 {
+    /*protected void extractLabels(GuiGraphicsExtractor graphics) {
+        super.extractLabels(graphics); // title + Inventory ラベル (矢印はテクスチャ側)
+    *///?} elif >=26.1 {
     protected void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         super.extractLabels(graphics, mouseX, mouseY); // title + Inventory ラベル (矢印はテクスチャ側)
     //?} elif >=1.21.11 {
@@ -554,8 +565,17 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
         return Component.translatable((reason == null ? FailureReason.UNKNOWN : reason).guiKey());
     }
 
-    //? if >=26.1 {
-    /** 帯の文が 2 行に収まらない時、帯へホバーすると全文を予約する。 */
+    //? if >=26.4 {
+    /*/^* 帯の文が 2 行に収まらない時、帯へホバーすると全文を予約する (26.4 は extractTooltip が無い)。 ^/
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        super.extractRenderState(graphics);
+        final int mouseX = (int) minecraft.mouseHandler.getScaledXPos(minecraft.getWindow());
+        final int mouseY = (int) minecraft.mouseHandler.getScaledYPos(minecraft.getWindow());
+    *///?} elif >=26.1 {
+    /**
+     * 帯の文が 2 行に収まらない時、帯へホバーすると全文を予約する。
+     */
     @Override
     protected void extractTooltip(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         super.extractTooltip(graphics, mouseX, mouseY);
@@ -775,7 +795,9 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
         }
 
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*protected void extractContents(GuiGraphicsExtractor graphics) {
+        *///?} elif >=26.1 {
         protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         //?} elif >=1.21.11 {
         /*protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -787,7 +809,7 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
             final boolean lit = isHovered() || hasVisibleKeyboardFocus();
             final String sprite = !active ? "widget/button_disabled" : lit ? "widget/button_highlighted" : "widget/button";
             //? if >=1.21.11 {
-            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, Identifier.withDefaultNamespace(sprite),
+            graphics.blitSprite(GuiPipelineCompat.TEXTURED, Identifier.withDefaultNamespace(sprite),
                     getX(), getY(), width, height, net.minecraft.util.ARGB.white(this.alpha));
             //?} elif >=1.21.2 {
             /*graphics.blitSprite(net.minecraft.client.renderer.RenderType::guiTextured,
@@ -804,7 +826,7 @@ public class MusicDiscMakerScreen extends AbstractContainerScreen<MusicDiscMaker
             final int iconX = getX() + (width - iconSize) / 2;
             final int iconY = getY() + (height - iconSize) / 2;
             //? if >=1.21.11 {
-            graphics.blit(RenderPipelines.GUI_TEXTURED,
+            graphics.blit(GuiPipelineCompat.TEXTURED,
                     Identifier.fromNamespaceAndPath(MusicDiscMaker.MODID, icon),
                     iconX, iconY, 0.0F, 0.0F, iconSize, iconSize, iconSize, iconSize);
             //?} elif >=1.21 {

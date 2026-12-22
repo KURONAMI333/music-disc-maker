@@ -9,7 +9,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
 import net.minecraft.network.chat.Component;
 //? if >=1.21.11 {
-import net.minecraft.client.renderer.RenderPipelines;
+import com.kuronami.musicdiscmaker.client.GuiPipelineCompat;
 //?} elif >=1.21.4 {
 /*import net.minecraft.client.renderer.RenderType;
 *///?} else {
@@ -95,7 +95,7 @@ public class JacketClientTooltip implements ClientTooltipComponent {
         final int fitH = fittedHeight(j);
         //? if >=1.21.11 {
         // 全体をアスペクト比維持で fitW×fitH の枠に縮小描画する (srcWidth/Height = 元寸法)。
-        graphics.blit(RenderPipelines.GUI_TEXTURED, j.texture(), x, y + PAD, 0.0F, 0.0F,
+        graphics.blit(GuiPipelineCompat.TEXTURED, j.texture(), x, y + PAD, 0.0F, 0.0F,
                 fitW, fitH, j.width(), j.height(), j.width(), j.height());
         //?} elif >=1.21.4 {
         /*graphics.blit(RenderType::guiTextured, j.texture(), x, y + PAD,

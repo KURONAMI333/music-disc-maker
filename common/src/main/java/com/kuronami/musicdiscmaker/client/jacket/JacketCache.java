@@ -37,7 +37,12 @@ import com.kuronami.musicdiscmaker.network.UrlGuard;
 import com.mojang.blaze3d.platform.NativeImage;
 
 import net.minecraft.client.Minecraft;
+//? if >=26.4 {
+/*import net.minecraft.client.renderer.texture.ExternalTextureProvider;
+import net.minecraft.client.renderer.texture.TextureResources;
+*///?} else {
 import net.minecraft.client.renderer.texture.DynamicTexture;
+//?}
 //? if >=1.21.11 {
 import net.minecraft.resources.Identifier;
 //?} else {
@@ -266,7 +271,12 @@ public final class JacketCache {
             /*final ResourceLocation rl = new ResourceLocation(
             *///?}
                     MusicDiscMaker.MODID, "jacket/" + hash);
-            //? if >=1.21.11 {
+            //? if >=26.4 {
+            /*// 26.4 は TextureManager が provider 登録になり、外部で作った画像は ExternalTextureProvider で渡す。
+            Minecraft.getInstance().getTextureManager()
+                    .registerProvider(rl, new ExternalTextureProvider(
+                            TextureResources.from2dImage(() -> "mdm_jacket/" + hash, image)));
+            *///?} elif >=1.21.11 {
             // 26.1.2 の DynamicTexture は Supplier<String> ラベルを要求する (1.21.1 の NativeImage 単独形とは別)。
             Minecraft.getInstance().getTextureManager()
                     .register(rl, new DynamicTexture(() -> "mdm_jacket/" + hash, image));

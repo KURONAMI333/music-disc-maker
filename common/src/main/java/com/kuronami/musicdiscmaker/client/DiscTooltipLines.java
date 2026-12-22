@@ -35,7 +35,11 @@ public final class DiscTooltipLines {
         }
         final List<Component> out = new ArrayList<>();
         for (final FormattedText part : font.getSplitter().splitLines(line, MAX_WIDTH, line.getStyle())) {
+            //? if >=26.4 {
+            /*out.add(Component.literal(part.getString(MAX_WIDTH)).setStyle(line.getStyle()));
+            *///?} else {
             out.add(Component.literal(part.getString()).setStyle(line.getStyle()));
+            //?}
         }
         return out;
     }

@@ -47,14 +47,14 @@ public class MusicDiscMakerMenu extends AbstractContainerMenu {
         // プレイヤーインベントリ 3 行 (200幅パネルで中央寄せ: x=19)
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
-                addSlot(new Slot(playerInventory, col + row * 9 + 9,
+                addSlot(SlotCompat.inventory(playerInventory, col + row * 9 + 9,
                         MusicDiscMakerLayout.INVENTORY_X + col * 18,
                         MusicDiscMakerLayout.INVENTORY_Y + row * 18));
             }
         }
         // ホットバー
         for (int col = 0; col < 9; col++) {
-            addSlot(new Slot(playerInventory, col,
+            addSlot(SlotCompat.hotbar(playerInventory, col,
                     MusicDiscMakerLayout.INVENTORY_X + col * 18, MusicDiscMakerLayout.HOTBAR_Y));
         }
     }
@@ -137,7 +137,11 @@ public class MusicDiscMakerMenu extends AbstractContainerMenu {
     /** 出力スロット: プレイヤーは挿入不可、取り出しのみ。 */
     private static class OutputSlot extends Slot {
         OutputSlot(MusicDiscMakerBlockEntity be, int slot, int x, int y) {
+            //? if >=26.4 {
+            /*super(be, slot, x, y, Section.RESULT);
+            *///?} else {
             super(be, slot, x, y);
+            //?}
         }
 
         @Override
@@ -151,7 +155,11 @@ public class MusicDiscMakerMenu extends AbstractContainerMenu {
         private final MusicDiscMakerBlockEntity be;
 
         InputSlot(MusicDiscMakerBlockEntity be, int slot, int x, int y) {
+            //? if >=26.4 {
+            /*super(be, slot, x, y, Section.INPUT);
+            *///?} else {
             super(be, slot, x, y);
+            //?}
             this.be = be;
         }
 

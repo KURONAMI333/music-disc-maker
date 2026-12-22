@@ -15,6 +15,9 @@ import com.kuronami.musicdiscmaker.client.audio.NativeCursorAccess;
 import com.kuronami.musicdiscmaker.client.audio.PlaybackSessionRegistry;
 import com.mojang.blaze3d.audio.Library;
 
+//? if >=26.4 {
+/*import net.minecraft.client.gui.components.debug.DebugFact;
+*///?}
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.ChannelAccess;
 import net.minecraft.client.sounds.SoundEngine;
@@ -68,9 +71,20 @@ public abstract class MixinSoundEngineChannels implements SoundEngineChannelAcce
         }
     }
 
+    //? if >=26.4 {
+    /*/^* 26.4 の Library は debug 文字列を返さず、DebugFact へ書き込む。既存の文字列 parse へ戻す。 ^/
+    private String mdm$channelDebugString() {
+        final DebugFact fact = new DebugFact();
+        this.library.getChannelDebugString(fact);
+        return fact.result().getString();
+    }
+    *///?}
+
     @Override
     public int mdm$streamingPoolLimit() {
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*return StreamingChannelPool.actualStreamingLimit(mdm$channelDebugString());
+        *///?} elif >=26.1 {
         return StreamingChannelPool.actualStreamingLimit(this.library.getChannelDebugString());
         //?} else {
         /*return StreamingChannelPool.actualStreamingLimit(this.library.getDebugString());
@@ -79,7 +93,9 @@ public abstract class MixinSoundEngineChannels implements SoundEngineChannelAcce
 
     @Override
     public int mdm$streamingPoolUsed() {
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*return StreamingChannelPool.actualStreamingUsed(mdm$channelDebugString());
+        *///?} elif >=26.1 {
         return StreamingChannelPool.actualStreamingUsed(this.library.getChannelDebugString());
         //?} else {
         /*return StreamingChannelPool.actualStreamingUsed(this.library.getDebugString());

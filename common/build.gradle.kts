@@ -39,6 +39,7 @@ val jeiVersion = when (stonecutter.current.version) {
     "26.1.2" -> "29.53.0.115"
     "26.2" -> "30.48.0.244"
     "26.3" -> "31.17.0.108"
+    "26.4" -> "32.5.0.16"
     else -> error("Unsupported JEI version: ${stonecutter.current.version}")
 }
 
@@ -46,6 +47,13 @@ repositories {
     mavenCentral()
     maven("https://maven.blamejared.com") {
         content { includeGroup("mezz.jei") }
+    }
+    // 26.4 の minecraft-dependencies は Mojang 専用の lwjgl モジュール (spvc/vma/vulkan) を引く。
+    // test runtime の configuration には MDG の Mojang repo 自動追加が効かないので、26.4 だけ明示する。
+    if (stonecutter.current.version == "26.4") {
+        maven("https://libraries.minecraft.net") {
+            content { includeGroup("org.lwjgl") }
+        }
     }
 }
 

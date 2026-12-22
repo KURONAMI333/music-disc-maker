@@ -111,7 +111,17 @@ public final class ModItems {
                     *///?}
 
     /** 金のジュークボックス付きトロッコ。レールへ置く設置 item。 */
-    //? if >=1.21.2 {
+    //? if >=26.4 {
+    /*// 26.4 の設置は stack の ENTITY_DATA (TypedEntityData) から entity type を引く。
+    public static final RegistryHolder<com.kuronami.musicdiscmaker.item.GoldenJukeboxMinecartItem> GOLDEN_JUKEBOX_MINECART =
+            ITEMS.register("golden_jukebox_minecart",
+                    () -> new com.kuronami.musicdiscmaker.item.GoldenJukeboxMinecartItem(
+                            props("golden_jukebox_minecart").stacksTo(1)
+                                    .component(net.minecraft.core.component.DataComponents.ENTITY_DATA,
+                                            net.minecraft.world.item.component.TypedEntityData.of(
+                                                    ModEntities.GOLDEN_JUKEBOX_MINECART.get(),
+                                                    new net.minecraft.nbt.CompoundTag()))));
+    *///?} elif >=1.21.2 {
     public static final RegistryHolder<com.kuronami.musicdiscmaker.item.GoldenJukeboxMinecartItem> GOLDEN_JUKEBOX_MINECART =
             ITEMS.register("golden_jukebox_minecart",
                     () -> new com.kuronami.musicdiscmaker.item.GoldenJukeboxMinecartItem(

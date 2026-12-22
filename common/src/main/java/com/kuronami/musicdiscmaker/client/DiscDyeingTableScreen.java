@@ -10,7 +10,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 *///?}
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 //? if >=1.21.11 {
-import net.minecraft.client.renderer.RenderPipelines;
 //?} else {
 //?}
 import net.minecraft.network.chat.Component;
@@ -63,13 +62,22 @@ public class DiscDyeingTableScreen extends AbstractContainerScreen<DiscDyeingTab
         this.inventoryLabelY = 101;
     }
 
-    @Override
-    //? if >=26.1 {
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        super.extractBackground(graphics, mouseX, mouseY, partialTick);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, leftPos, topPos,
+    //? if >=26.4 {
+    /*@Override
+    public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, 99, 256, 256);
         VanillaPlayerInventoryBackground.draw(graphics, leftPos, topPos + 113);
+    }
+    *///?} elif >=26.1 {
+    @Override
+    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        super.extractBackground(graphics, mouseX, mouseY, partialTick);
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
+                0.0F, 0.0F, imageWidth, 99, 256, 256);
+        VanillaPlayerInventoryBackground.draw(graphics, leftPos, topPos + 113);
+    }
     //?} elif >=1.21.11 {
     /*public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         // 1.21.11 の AbstractContainerScreen#render は renderTooltip を呼ばないので明示的に呼ぶ。
@@ -79,9 +87,10 @@ public class DiscDyeingTableScreen extends AbstractContainerScreen<DiscDyeingTab
 
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
-        g.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, leftPos, topPos,
+        g.blit(GuiPipelineCompat.TEXTURED, TEXTURE, leftPos, topPos,
                 0.0F, 0.0F, imageWidth, 99, 256, 256);
         VanillaPlayerInventoryBackground.draw(g, leftPos, topPos + 113);
+    }
     *///?} else {
     /*public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
@@ -92,15 +101,28 @@ public class DiscDyeingTableScreen extends AbstractContainerScreen<DiscDyeingTab
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
         GuiTextureBlit.blit(g, TEXTURE, leftPos, topPos, 0.0F, 0.0F, imageWidth, 99, 256, 256);
         VanillaPlayerInventoryBackground.draw(g, leftPos, topPos + 113);
-    *///?}
     }
+    *///?}
 
     /**
      * プレビュー窓のディスク。パネルローカル座標で描くので確定表の値をそのまま使える。
      * ラベル層に置くのは、背景テクスチャの凹みより上・持ち上げ中のアイテムより下に来るため。
      */
+    //? if >=26.4 {
+    /*@Override
+    protected void extractLabels(GuiGraphicsExtractor g) {
+        super.extractLabels(g);
+        final ItemStack preview = menu.getPreviewStack();
+        if (!preview.isEmpty()) {
+            g.pose().pushMatrix();
+            g.pose().translate(PREVIEW_X, PREVIEW_Y);
+            g.pose().scale(PREVIEW_SCALE);
+            g.item(preview, 0, 0);
+            g.pose().popMatrix();
+        }
+    }
+    *///?} elif >=26.1 {
     @Override
-    //? if >=26.1 {
     protected void extractLabels(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         super.extractLabels(g, mouseX, mouseY);
         final ItemStack preview = menu.getPreviewStack();
@@ -111,6 +133,7 @@ public class DiscDyeingTableScreen extends AbstractContainerScreen<DiscDyeingTab
             g.item(preview, 0, 0);
             g.pose().popMatrix();
         }
+    }
     //?} elif >=1.21.11 {
     /*protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
         super.renderLabels(g, mouseX, mouseY);
@@ -122,6 +145,7 @@ public class DiscDyeingTableScreen extends AbstractContainerScreen<DiscDyeingTab
             g.renderItem(preview, 0, 0);
             g.pose().popMatrix();
         }
+    }
     *///?} else {
     /*protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
         super.renderLabels(g, mouseX, mouseY);
@@ -135,6 +159,6 @@ public class DiscDyeingTableScreen extends AbstractContainerScreen<DiscDyeingTab
             g.renderItem(preview, 0, 0);
             g.pose().popPose();
         }
-    *///?}
     }
+    *///?}
 }

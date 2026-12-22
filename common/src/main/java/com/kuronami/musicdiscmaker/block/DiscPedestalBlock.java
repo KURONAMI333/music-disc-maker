@@ -21,7 +21,11 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
+//? if >=26.4 {
+/*import net.minecraft.world.level.block.sounds.BlockSoundSet;
+*///?} else {
 import net.minecraft.world.level.block.SoundType;
+//?}
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
@@ -212,9 +216,15 @@ player.drop(previous, false);
 
     /** 置く / 外すの音。ブロック自身の設置音を流用する (専用の音を持たないため)。 */
     private static void playPedestalSound(BlockState state, Level level, BlockPos pos, float pitch) {
+        //? if >=26.4 {
+        /*final BlockSoundSet sound = state.getSounds(level);
+        level.playSound((Entity) null, pos, sound.placeSound().orElse(null), SoundSource.BLOCKS,
+                (sound.volume() + 1.0F) / 2.0F, sound.pitch() * pitch);
+        *///?} else {
         final SoundType sound = state.getSoundType();
         level.playSound((Entity) null, pos, sound.getPlaceSound(), SoundSource.BLOCKS,
                 (sound.getVolume() + 1.0F) / 2.0F, sound.getPitch() * pitch);
+        //?}
     }
 
     @Override

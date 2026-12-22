@@ -24,8 +24,8 @@ import net.minecraft.world.inventory.CraftingContainer;
 import net.minecraft.world.item.crafting.Ingredient;
 *///?}
 //? if >=1.21 && <26.1 {
-import net.minecraft.core.HolderLookup;
-//?}
+/*import net.minecraft.core.HolderLookup;
+*///?}
 //? if >=26.1 {
 import com.kuronami.musicdiscmaker.register.ModDataComponents;
 import net.minecraft.world.item.ItemStackTemplate;

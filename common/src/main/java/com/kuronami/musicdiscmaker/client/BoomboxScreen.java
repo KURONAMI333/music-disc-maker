@@ -25,7 +25,6 @@ import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 //?} else {
 /*import org.lwjgl.glfw.GLFW;
@@ -39,7 +38,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Mth;
+import com.kuronami.musicdiscmaker.MathCompat;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
@@ -105,7 +104,7 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     *///?}
         if (w <= 0 || h <= 0) return;
         //? if >=1.21.11 {
-        g.blit(RenderPipelines.GUI_TEXTURED, Identifier.fromNamespaceAndPath(MusicDiscMaker.MODID, CONTROLS),
+        g.blit(GuiPipelineCompat.TEXTURED, Identifier.fromNamespaceAndPath(MusicDiscMaker.MODID, CONTROLS),
                 x, y, (float) u, (float) v, w, h, 256, 128);
         //?} elif >=1.21 {
         /*GuiTextureBlit.blit(g, ResourceLocation.fromNamespaceAndPath(MusicDiscMaker.MODID, CONTROLS),
@@ -332,11 +331,18 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         }
     }
 
+    //? if >=26.4 {
+    /*@Override
+    public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
+        drawRadioPanel(graphics);
+    }
+    *///?} elif >=26.1 {
     @Override
-    //? if >=26.1 {
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         super.extractBackground(graphics, mouseX, mouseY, partialTick);
         drawRadioPanel(graphics);
+    }
     //?} elif >=1.21.11 {
     /*public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         super.render(graphics, mouseX, mouseY, partialTick);
@@ -346,11 +352,12 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     @Override
     protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
         drawRadioPanel(graphics);
+    }
     *///?} else {
     /*protected void renderBg(GuiGraphics graphics, float partialTick, int mouseX, int mouseY) {
         drawRadioPanel(graphics);
-    *///?}
     }
+    *///?}
 
     //? if >=26.1 {
     private void drawRadioPanel(GuiGraphicsExtractor graphics) {
@@ -360,7 +367,7 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         final int x = leftPos;
         final int y = topPos;
         //? if >=1.21.11 {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, RADIO_PANEL_TEXTURE, x, y,
+        graphics.blit(GuiPipelineCompat.TEXTURED, RADIO_PANEL_TEXTURE, x, y,
                 0.0F, 0.0F, BoomboxScreenLayout.PANEL_WIDTH, BoomboxScreenLayout.MACHINE_HEIGHT,
                 BoomboxScreenLayout.PANEL_WIDTH, BoomboxScreenLayout.MACHINE_HEIGHT);
         //?} else {
@@ -373,7 +380,9 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     @Override
-    //? if >=26.1 {
+    //? if >=26.4 {
+    /*protected void extractLabels(GuiGraphicsExtractor graphics) {
+    *///?} elif >=26.1 {
     protected void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
     //?} else {
     /*protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -599,7 +608,9 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         }
 
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*protected void extractContents(GuiGraphicsExtractor graphics) {
+        *///?} elif >=26.1 {
         protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         //?} elif >=1.21.11 {
         /*protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -620,7 +631,7 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             final int iconY = getY() + (faceHeight - spriteSize) / 2;
             //? if >=1.21.11 {
             final Identifier texture = Identifier.fromNamespaceAndPath(MusicDiscMaker.MODID, SPRITE_ROOT + spriteFile);
-            graphics.blit(RenderPipelines.GUI_TEXTURED, texture, iconX, iconY,
+            graphics.blit(GuiPipelineCompat.TEXTURED, texture, iconX, iconY,
                     0.0F, 0.0F, spriteSize, spriteSize, spriteSize, spriteSize);
             //?} elif >=1.21 {
             /*final ResourceLocation texture = ResourceLocation.fromNamespaceAndPath(MusicDiscMaker.MODID, SPRITE_ROOT + spriteFile);
@@ -645,13 +656,13 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
         VolumeSlider(int x, int y, int initial) {
             super(x, y, BoomboxScreenLayout.VOLUME_WIDTH, BoomboxScreenLayout.SLIDER_HEIGHT,
-                    CommonComponents.EMPTY, Mth.clamp(initial, 0, 100) / 100.0D);
-            this.current = Mth.clamp(initial, 0, 100);
+                    CommonComponents.EMPTY, MathCompat.clamp(initial, 0, 100) / 100.0D);
+            this.current = MathCompat.clamp(initial, 0, 100);
             updateMessage();
         }
 
         void setFromServer(int volume) {
-            final int clamped = Mth.clamp(volume, 0, 100);
+            final int clamped = MathCompat.clamp(volume, 0, 100);
             if (current != clamped) {
                 current = clamped;
                 value = clamped / 100.0D;
@@ -664,7 +675,7 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         }
 
         private int computed() {
-            return Mth.clamp((int) Math.round(value * 100.0D), 0, 100);
+            return MathCompat.clamp((int) Math.round(value * 100.0D), 0, 100);
         }
 
         @Override
@@ -711,7 +722,9 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         *///?}
 
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*public void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
+        *///?} elif >=26.1 {
         public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         //?} else {
         /*public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -725,7 +738,11 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             final int fill = (int) Math.round(value * (width - 2));
             controls(graphics, x + 1, y, 1, 40, fill, height);
             final int knobX = x + (int) Math.round(value * (width - 4));
+            //? if >=26.4 {
+            /*controls(graphics, knobX, y, isHighlighted() ? 164 : 160, 24, 4, height);
+            *///?} else {
             controls(graphics, knobX, y, isHoveredOrFocused() ? 164 : 160, 24, 4, height);
+            //?}
             final var minecraftFont = net.minecraft.client.Minecraft.getInstance().font;
             //? if >=26.1 {
             graphics.text(minecraftFont, getMessage(), x + (width - minecraftFont.width(getMessage())) / 2,
@@ -744,7 +761,7 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             final int direction = keyCode == GLFW.GLFW_KEY_RIGHT ? 1 : keyCode == GLFW.GLFW_KEY_LEFT ? -1 : 0;
         *///?}
             if (direction != 0) {
-                final int volume = Mth.clamp(current + direction, 0, 100);
+                final int volume = MathCompat.clamp(current + direction, 0, 100);
                 if (volume != current) {
                     value = volume / 100.0D;
                     applyValue();
@@ -784,15 +801,17 @@ public class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
         private double displayFraction() {
             final long duration = currentDurationMs();
-            return duration <= 0L ? 0.0D : Mth.clamp(displayElapsedMs() / (double) duration, 0.0D, 1.0D);
+            return duration <= 0L ? 0.0D : MathCompat.clamp(displayElapsedMs() / (double) duration, 0.0D, 1.0D);
         }
 
         private void setFromMouse(double mouseX) {
-            if (width > 0) scrubFraction = Mth.clamp((mouseX - getX()) / (double) width, 0.0D, 1.0D);
+            if (width > 0) scrubFraction = MathCompat.clamp((mouseX - getX()) / (double) width, 0.0D, 1.0D);
         }
 
         @Override
-        //? if >=26.1 {
+        //? if >=26.4 {
+        /*protected void extractWidgetRenderState(GuiGraphicsExtractor graphics) {
+        *///?} elif >=26.1 {
         protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         //?} else {
         /*protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {

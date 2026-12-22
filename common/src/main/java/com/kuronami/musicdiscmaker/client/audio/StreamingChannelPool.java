@@ -22,8 +22,13 @@ public final class StreamingChannelPool {
     public static final int TARGET_STREAMING_SOURCES = MAX_MDM_SOURCES + STREAMING_RESERVE;
 
     private static final int MIN_STREAMING_SOURCES = 2;
+    // 26.4 は DebugFact 経由で "used/max static + used/max streaming" を書く (旧: "Sounds: used/max + used/max")。
     private static final Pattern DEBUG_COUNTS =
+            //? if >=26.4 {
+            /*Pattern.compile("^(\\d+)/(\\d+) static \\+ (\\d+)/(\\d+) streaming$");
+            *///?} else {
             Pattern.compile("^Sounds: (\\d+)/(\\d+) \\+ (\\d+)/(\\d+)$");
+            //?}
 
     private StreamingChannelPool() {
     }

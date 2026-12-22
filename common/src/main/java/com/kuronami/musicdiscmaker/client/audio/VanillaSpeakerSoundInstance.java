@@ -15,7 +15,7 @@ import net.minecraft.client.sounds.SoundBufferLibrary;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
-import net.minecraft.util.Mth;
+import com.kuronami.musicdiscmaker.MathCompat;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.phys.Vec3;
 
@@ -164,31 +164,51 @@ public final class VanillaSpeakerSoundInstance extends AbstractTickableSoundInst
     }
 
     @Override
-    //? if >=26.3 {
-/*public net.minecraft.client.sounds.WeighedSoundEvents getOrResolve(SoundManager manager) {
-        final net.minecraft.client.sounds.WeighedSoundEvents result = super.getOrResolve(manager);
-*///?} else {
-public net.minecraft.client.sounds.WeighedSoundEvents resolve(SoundManager manager) {
-        final net.minecraft.client.sounds.WeighedSoundEvents result = super.resolve(manager);
-//?}
-        if (this.sound != null && this.sound != SoundManager.EMPTY_SOUND) {
+    //? if >=26.4 {
+    /*public boolean resolveAndSelectSound(SoundManager manager) {
+        final boolean result = super.resolveAndSelectSound(manager);
+        if (this.sound != null) {
             final Sound base = this.sound;
             // SoundEngine samples this provider once when it creates the channel. Pin the same sample for
             // both OpenAL and offset conversion; sampling it again can choose a different random pitch.
-            this.playbackPitch = Mth.clamp(super.getPitch(), 0.5F, 2.0F);
+            this.playbackPitch = MathCompat.clamp((float) super.getPitch(), 0.5F, 2.0F);
+            this.pitchResolved = true;
+            this.sound = new Sound(base.getLocation(), base.getVolume(), base.getPitch(), base.getWeight(),
+                    base.getType(), true, base.shouldPreload(), effectiveRange(anchor));
+        }
+        return result;
+    }
+    *///?} elif >=26.3 {
+    /*public net.minecraft.client.sounds.WeighedSoundEvents getOrResolve(SoundManager manager) {
+        final net.minecraft.client.sounds.WeighedSoundEvents result = super.getOrResolve(manager);
+        if (this.sound != null && this.sound != SoundManager.EMPTY_SOUND) {
+            final Sound base = this.sound;
+            this.playbackPitch = MathCompat.clamp(super.getPitch(), 0.5F, 2.0F);
+            this.pitchResolved = true;
+            this.sound = new Sound(base.getLocation(), base.getVolume(), base.getPitch(), base.getWeight(),
+                    base.getType(), true, base.shouldPreload(), effectiveRange(anchor));
+        }
+        return result;
+    }
+    */    //?} else {
+    public net.minecraft.client.sounds.WeighedSoundEvents resolve(SoundManager manager) {
+        final net.minecraft.client.sounds.WeighedSoundEvents result = super.resolve(manager);
+        if (this.sound != null && this.sound != SoundManager.EMPTY_SOUND) {
+            final Sound base = this.sound;
+            this.playbackPitch = MathCompat.clamp(super.getPitch(), 0.5F, 2.0F);
             this.pitchResolved = true;
             this.sound = new Sound(
                     //? if >=1.21 {
                     base.getLocation(),
                     //?} else {
-/*                    base.getLocation().toString(),
-                    */
-                    //?}
-                    base.getVolume(), base.getPitch(), base.getWeight(), base.getType(), true,
-                    base.shouldPreload(), effectiveRange(anchor));
+                    /*base.getLocation().toString(),
+                    *///?}
+                    base.getVolume(), base.getPitch(), base.getWeight(),
+                    base.getType(), true, base.shouldPreload(), effectiveRange(anchor));
         }
         return result;
     }
+    //?}
 
     @Override
     public CompletableFuture<AudioStream> createAudioStream(SoundBufferLibrary buffers, Sound sound, boolean looping) {

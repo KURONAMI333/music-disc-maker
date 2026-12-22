@@ -6,7 +6,6 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 /*import net.minecraft.client.gui.GuiGraphics;
 *///?}
 //? if >=1.21.11 {
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 //?} else {
 /*import net.minecraft.resources.ResourceLocation;
@@ -31,7 +30,7 @@ final class VanillaPlayerInventoryBackground {
     *///?}
         // The first slot is at source y=140; the inventory slice begins at y=126.
         //? if >=1.21.11 {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, left, firstSlotY - 14,
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, left, firstSlotY - 14,
                 0.0F, 126.0F, 176, 96, 256, 256);
         //?} else {
         /*GuiTextureBlit.blit(graphics, TEXTURE, left, firstSlotY - 14, 0.0F, 126.0F, 176, 96, 256, 256);
@@ -48,7 +47,7 @@ final class VanillaPlayerInventoryBackground {
     /*static void draw(GuiGraphics graphics, int x, int y, float u, float v, int w, int h) {
     *///?}
         //? if >=1.21.11 {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, x, y, u, v, w, h, 256, 256);
+        graphics.blit(GuiPipelineCompat.TEXTURED, TEXTURE, x, y, u, v, w, h, 256, 256);
         //?} else {
         /*GuiTextureBlit.blit(graphics, TEXTURE, x, y, u, v, w, h, 256, 256);
         *///?}

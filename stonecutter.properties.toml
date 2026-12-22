@@ -1,5 +1,9 @@
 mod.id = "music_disc_maker"
 
+["26.4"]
+deps.neoform = "26.4-1"
+deps.java = "25"
+
 ["26.3"]
 deps.neoform = "26.3-1"
 deps.java = "25"

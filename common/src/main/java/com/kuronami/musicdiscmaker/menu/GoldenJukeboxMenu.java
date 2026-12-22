@@ -71,7 +71,7 @@ public class GoldenJukeboxMenu extends AbstractContainerMenu {
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
                 //? if >=1.21 {
-                addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, 160 + row * 18));
+                addSlot(SlotCompat.inventory(playerInventory, col + row * 9 + 9, 8 + col * 18, 160 + row * 18));
                 //?} else {
                 /*addSlot(new Slot(playerInventory, col + row * 9 + 9,
                         GoldenJukeboxLayout.INV_X + col * 18, GoldenJukeboxLayout.INV_Y0 + row * 18));
@@ -81,7 +81,7 @@ public class GoldenJukeboxMenu extends AbstractContainerMenu {
         // ホットバー
         for (int col = 0; col < 9; col++) {
             //? if >=1.21 {
-            addSlot(new Slot(playerInventory, col, 8 + col * 18, 218));
+            addSlot(SlotCompat.hotbar(playerInventory, col, 8 + col * 18, 218));
             //?} else {
             /*addSlot(new Slot(playerInventory, col,
                     GoldenJukeboxLayout.INV_X + col * 18, GoldenJukeboxLayout.HOT_Y));
@@ -187,7 +187,11 @@ public class GoldenJukeboxMenu extends AbstractContainerMenu {
         private final int jukeboxSlot;
 
         DiscSlot(GoldenJukeboxBlockEntity be, int slot, int x, int y) {
+            //? if >=26.4 {
+            /*super(be, slot, x, y, Section.CONTAINER);
+            *///?} else {
             super(be, slot, x, y);
+            //?}
             this.jukebox = be;
             this.jukeboxSlot = slot;
         }

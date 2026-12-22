@@ -733,22 +733,30 @@ public class DiscSoundInstance extends AbstractTickableSoundInstance
     }
 
     @Override
-    //? if >=26.3 {
-/*public WeighedSoundEvents getOrResolve(SoundManager handler) {
+    //? if >=26.4 {
+    /*public boolean resolveAndSelectSound(SoundManager handler) {
+        final boolean resolved = super.resolveAndSelectSound(handler);
+        if (this.sound != null) {
+            int range = effectiveRange();
+            this.sound = new Sound(
+                    this.sound.getLocation(),
+                    this.sound.getVolume(),
+                    this.sound.getPitch(),
+                    this.sound.getWeight(),
+                    this.sound.getType(),
+                    this.sound.shouldStream(),
+                    this.sound.shouldPreload(),
+                    range);
+        }
+        return resolved;
+    }
+    *///?} elif >=26.3 {
+    /*public WeighedSoundEvents getOrResolve(SoundManager handler) {
         WeighedSoundEvents result = super.getOrResolve(handler);
-*///?} else {
-public WeighedSoundEvents resolve(SoundManager handler) {
-        WeighedSoundEvents result = super.resolve(handler);
-//?}
         if (this.sound != null && this.sound != SoundManager.EMPTY_SOUND) {
             int range = effectiveRange();
             this.sound = new Sound(
-                    //? if >=1.21 {
                     this.sound.getLocation(),
-                    //?} else {
-/*                    this.sound.getLocation().toString(),
-                    */
-                    //?}
                     this.sound.getVolume(),
                     this.sound.getPitch(),
                     this.sound.getWeight(),
@@ -759,6 +767,28 @@ public WeighedSoundEvents resolve(SoundManager handler) {
         }
         return result;
     }
+    */    //?} else {
+    public WeighedSoundEvents resolve(SoundManager handler) {
+        WeighedSoundEvents result = super.resolve(handler);
+        if (this.sound != null && this.sound != SoundManager.EMPTY_SOUND) {
+            int range = effectiveRange();
+            this.sound = new Sound(
+                    //? if >=1.21 {
+                    this.sound.getLocation(),
+                    //?} else {
+                    /*this.sound.getLocation().toString(),
+                    *///?}
+                    this.sound.getVolume(),
+                    this.sound.getPitch(),
+                    this.sound.getWeight(),
+                    this.sound.getType(),
+                    this.sound.shouldStream(),
+                    this.sound.shouldPreload(),
+                    range);
+        }
+        return result;
+    }
+    //?}
 
     /**
      * {@code sound} が未解決 ({@code resolve()} 前) の窓では、親に委ねず素の {@code volume} を返す。

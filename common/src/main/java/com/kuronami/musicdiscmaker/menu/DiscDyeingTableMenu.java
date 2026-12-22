@@ -59,12 +59,12 @@ public class DiscDyeingTableMenu extends AbstractContainerMenu {
         // プレイヤーインベントリ 3 行
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 9; col++) {
-                addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, 113 + row * 18));
+                addSlot(SlotCompat.inventory(playerInventory, col + row * 9 + 9, 8 + col * 18, 113 + row * 18));
             }
         }
         // ホットバー
         for (int col = 0; col < 9; col++) {
-            addSlot(new Slot(playerInventory, col, 8 + col * 18, 171));
+            addSlot(SlotCompat.hotbar(playerInventory, col, 8 + col * 18, 171));
         }
     }
 
@@ -165,7 +165,11 @@ public class DiscDyeingTableMenu extends AbstractContainerMenu {
         private final int slotIndex;
 
         FilteredSlot(DiscDyeingTableBlockEntity be, int slot, int x, int y) {
+            //? if >=26.4 {
+            /*super(be, slot, x, y, Section.INPUT);
+            *///?} else {
             super(be, slot, x, y);
+            //?}
             this.table = be;
             this.slotIndex = slot;
         }
@@ -185,7 +189,11 @@ public class DiscDyeingTableMenu extends AbstractContainerMenu {
         private final DiscDyeingTableBlockEntity table;
 
         ResultSlot(DiscDyeingTableBlockEntity be, int slot, int x, int y) {
+            //? if >=26.4 {
+            /*super(be, slot, x, y, Section.RESULT);
+            *///?} else {
             super(be, slot, x, y);
+            //?}
             this.table = be;
         }
 

@@ -573,7 +573,13 @@ public class MusicDiscMakerBlockEntity extends BlockEntity implements WorldlyCon
     }
 
     @Override
-    //? if >=1.21.2 {
+    //? if >=26.4 {
+    /*public CompoundTag getUpdateTag(net.minecraft.core.HolderGetter.Provider registries) {
+        final CompoundTag tag = saveCustomOnly(registries);
+        tag.putBoolean("resolving", resolving); // 解決中表示用
+        tag.putBoolean("resolveFailed", resolveFailed); // エラー表示用
+        tag.putString("failureReason", failureReason.name()); // 理由別メッセージ用
+    *///?} elif >=1.21.2 {
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
         // saveCustomOnly が saveAdditional 経由で CompoundTag を組む。sync 専用フラグ (永続化しない) を上乗せ。
         final CompoundTag tag = saveCustomOnly(registries);
